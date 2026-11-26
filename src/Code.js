@@ -3872,11 +3872,13 @@ function testFormulaSafe() {
 function testLocalFirst() {
   var PFX = 'LFTEST_';
   var result = {}, pass = false, ssId = '', opIds = [];
+  var origSsId = SPREADSHEET_ID;
   try {
     var stamp = Utilities.formatDate(new Date(), 'JST', 'yyyyMMddHHmmss');
     var tss = SpreadsheetApp.create('meishi_lftest_' + stamp);
     ssId = tss.getId();
-    SS_CACHE_ = tss; SYNC_COLS_ = null; SYNC_PROP_PREFIX_ = PFX; SYNC_NEXT_ = 0; SYNC_DIRTY_ = false;
+    SPREADSHEET_ID = ssId; // ss_() が毎回 openById する（本番と同じ経路で計測）。finally で必ず戻す
+    SS_CACHE_ = null; SYNC_COLS_ = null; SYNC_PROP_PREFIX_ = PFX; SYNC_NEXT_ = 0; SYNC_DIRTY_ = false;
 
     // ---- 合成データ ----
     var N = 4000, NP = 500, NH = 1500;
@@ -3920,6 +3922,7 @@ function testLocalFirst() {
     tss.getSheetByName(HISTORY_SHEET).getRange(2, 1, NH, made.histories.length).setValues(hRows);
 
     // ---- 全件 sync と「変更なし」sync ----
+    SS_CACHE_ = null;
     var t0 = Date.now();
     var full = sync_({});
     result.fullMs = Date.now() - t0;
@@ -3930,6 +3933,7 @@ function testLocalFirst() {
     result.noDiffMs = [];
     var noDiffAll = true;
     for (var k = 0; k < 3; k++) {
+      SS_CACHE_ = null;
       var t1 = Date.now();
       var nd = sync_({ rev: prevRev });
       result.noDiffMs.push(Date.now() - t1);
@@ -3953,6 +3957,7 @@ function testLocalFirst() {
     result.opContactOnce = histCount() - h0 === 1;
 
     // ---- 差分 ----
+    SS_CACHE_ = null;
     var t2 = Date.now();
     var d1 = sync_({ rev: prevRev });
     result.diffMs = Date.now() - t2;
@@ -4019,6 +4024,7 @@ function testLocalFirst() {
       Object.keys(sp.getProperties()).forEach(function (key) { if (key.indexOf(PFX) === 0) sp.deleteProperty(key); });
     } catch (e5) { Logger.log('testLocalFirst: プロパティの削除に失敗 ' + e5); }
     try { var cch = CacheService.getScriptCache(); opIds.forEach(function (id) { cch.remove('op:' + id); }); } catch (e6) { /* noop */ }
+    SPREADSHEET_ID = origSsId;
     SS_CACHE_ = null; SYNC_COLS_ = null; SYNC_PROP_PREFIX_ = ''; SYNC_NEXT_ = 0; SYNC_DIRTY_ = false;
   }
   result.pass = pass;

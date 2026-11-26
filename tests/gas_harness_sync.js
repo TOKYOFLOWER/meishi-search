@@ -117,10 +117,11 @@ function makeSS() {
 const ss = makeSS();
 const sheets = ss.reg;
 let flushCalls = 0;
+const createdSS = {};
 const SpreadsheetApp = {
-  openById: () => ss,
+  openById: (id) => (createdSS[id] || ss),
   flush: () => { flushCalls++; },
-  create: (name) => { const t = makeSS(); const id = t.getId(); driveFiles[id] = makeFile(id, null, null); t.getId = () => id; t.createdName = name; return t; }
+  create: (name) => { const t = makeSS(); const id = t.getId(); driveFiles[id] = makeFile(id, null, null); t.getId = () => id; t.createdName = name; createdSS[id] = t; return t; }
 };
 const NAME_DB = '名刺DB', NAME_PS = '人物管理', NAME_HI = '接触履歴';
 
