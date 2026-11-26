@@ -244,6 +244,20 @@ function J(x) { return JSON.stringify(x); }
     await sleep(2500); // 行列が空になった後の sync
     check('送信後は端末内の値がサーバーの確定値になる', mock.st.recs.M00070.crm.memo === '未送信の端末内の値' && (await ev(function () { return LF.recs.M00070.crm.memo; })) === '未送信の端末内の値', mock.st.recs.M00070.crm.memo);
 
+    /* ===== 端末内データが0件の初回経路（ログアウト→再ログイン直後など）でも、全件取得後に未送信を送る ===== */
+    state.abortWrites = true;
+    await ev(function () { return lfWrite('savePerson', { id: 'M00080', crm: { memo: '再ログイン直後に送る' } }, 'メモを保存: 再ログイン'); });
+    var opIdR = await ev(function () { return LF.outbox[0].opId; });
+    await waitFor(function () { return ev(function () { return LF.outbox[0].attempts >= 1; }); }, 10000, '1回失敗');
+    await ev(function () { return lf2ClearData_(); }); // doLogout 相当: meishi2 の cards / meta を消す（outbox は残る。トークンは残す）
+    state.abortWrites = false;
+    var syncsBeforeR = mock.st.log.filter(function (x) { return x.action === 'sync'; }).length;
+    await page.reload();
+    await waitFor(function () { return mock.st.applied.some(function (x) { return x.opId === opIdR; }); }, 20000, '全件取得後の自動送信');
+    await waitEmpty(15000, '行列が空');
+    var firstSyncR = mock.st.log.filter(function (x) { return x.action === 'sync'; })[syncsBeforeR];
+    check('端末内データ0件の起動: 全件取得(full)の後に未送信が自動送信され、行列が空になる（opId 重複なし）', firstSyncR.body.full === true && mock.st.recs.M00080.crm.memo === '再ログイン直後に送る' && mock.st.applied.filter(function (x) { return x.opId === opIdR; }).length === 1, J(firstSyncR && firstSyncR.body));
+
     check('本番モードの E2E 中にコンソールエラー・ページエラーが無い', errors.length === 0, J(errors));
     await context.close();
 

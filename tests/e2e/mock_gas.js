@@ -23,6 +23,13 @@ function png1x1(r, g, b) {
   var raw = Buffer.from([0, r, g, b]);
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
+// cardImage の合成データ: size ごとに先頭の6バイトで識別でき、サイズは thumb(5KB) < lite(60KB) < full(200KB)。画像としては表示できなくてよい
+var IMG_TAG = { thumb: 'THUMB:', lite: 'LITE::', full: 'FULL::' }, IMG_BYTES = { thumb: 5 * 1024, lite: 60 * 1024, full: 200 * 1024 };
+function fakeImage(size, id, side) {
+  var b = Buffer.alloc(IMG_BYTES[size], 0x41);
+  b.write(IMG_TAG[size] + id + ':' + side + ':', 0);
+  return b.toString('base64');
+}
 var IMG = { thumb: png1x1(255, 0, 0).toString('base64'), lite: png1x1(0, 255, 0).toString('base64'), full: png1x1(0, 0, 255).toString('base64') };
 
 // 端末内レコード → sync の形式（空の項目・既定値はキーごと省略）
@@ -99,8 +106,10 @@ function createMock(n) {
       var r = st.recs[body.contactId];
       if (!r) return { ok: false, error: 'not_found' };
       var size = body.size === 'lite' ? 'lite' : (body.size === 'full' ? 'full' : 'thumb');
-      var has = !!(r.img & 1);
-      return { ok: true, data: { image: has ? IMG[size] : null, mime: 'image/png', hasFront: has, hasBack: !!(r.img & 2), lite: size === 'lite' ? true : undefined } };
+      var side = body.side === 'back' ? 'back' : 'front';
+      var hasF = !!(r.img & 1), hasB = !!(r.img & 2);
+      var has = side === 'front' ? hasF : hasB;
+      return { ok: true, data: { image: has ? fakeImage(size, r.id, side) : null, mime: 'image/jpeg', hasFront: hasF, hasBack: hasB, lite: size === 'lite' ? true : undefined } };
     }
     if (a === 'getThumbs') return { ok: true, data: {} };
     if (a === 'listDrafts') return { ok: true, data: { items: [], setup: true } };
@@ -111,4 +120,4 @@ function createMock(n) {
   }
   return { st: st, handle: handle, IMG: IMG, toSync: toSync };
 }
-module.exports = { createMock: createMock, IMG: IMG, toSync: toSync };
+module.exports = { createMock: createMock, IMG: IMG, toSync: toSync, fakeImage: fakeImage, IMG_TAG: IMG_TAG };

@@ -41,6 +41,7 @@ async function routeGas(context, mock, state) {
     var body = JSON.parse(route.request().postData() || '{}');
     if (state.offline || (state.abortWrites && WRITES.indexOf(body.action) >= 0)) { state.aborted = (state.aborted || 0) + 1; await route.abort('connectionfailed'); return; }
     if (state.delay) await sleep(state.delay);
+    if (state.imageDelay && body.action === 'cardImage') await sleep(state.imageDelay);
     var out = mock.handle(body);
     state.served = (state.served || 0) + 1;
     await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(out) });

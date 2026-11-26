@@ -908,16 +908,37 @@
 
   // ==================== 名刺画像（サムネ／拡大） ====================
   // キー: "id|side|size" → {image,mime,hasFront,hasBack}
-  var IMAGE_CACHE = {};
+  // 軽量版(lite)・原寸(full)は最大10枚、サムネは最大30枚までメモリ上に保持し、超えたら古いものから捨てる。端末には保存しない。
+  function lruMake_(max){ return { max:max, keys:[], map:{} }; }
+  function lruGet_(l, k){
+    if(!Object.prototype.hasOwnProperty.call(l.map, k)) return null;
+    l.keys.splice(l.keys.indexOf(k), 1); l.keys.push(k);
+    return l.map[k];
+  }
+  function lruPeek_(l, k){ return Object.prototype.hasOwnProperty.call(l.map, k) ? l.map[k] : null; }
+  function lruPut_(l, k, v){
+    var i = l.keys.indexOf(k); if(i >= 0) l.keys.splice(i, 1);
+    l.map[k] = v; l.keys.push(k);
+    while(l.keys.length > l.max){ delete l.map[l.keys.shift()]; }
+  }
+  var IMG_LRU = lruMake_(10), THUMB_LRU = lruMake_(30);
   var IMAGE_FETCHES = {}; // 取得中Promiseの共有（二重取得防止）
-  function clearImageCache(){ IMAGE_CACHE = {}; IMAGE_FETCHES = {}; }
+  function clearImageCache(){ IMG_LRU = lruMake_(10); THUMB_LRU = lruMake_(30); IMAGE_FETCHES = {}; }
+  // size: 'thumb'(320px程度) / 'lite'(長辺900px) / 'full'(原寸)。オーバーレイは出さない
   function fetchCardImage(id, side, size){
-    var key = id+'|'+side+'|'+size;
-    if(IMAGE_CACHE[key]) return Promise.resolve(IMAGE_CACHE[key]);
+    var key = id+'|'+side+'|'+size, lru = size === 'thumb' ? THUMB_LRU : IMG_LRU;
+    var hit = lruGet_(lru, key);
+    if(hit) return Promise.resolve(hit);
     if(IMAGE_FETCHES[key]) return IMAGE_FETCHES[key];
+    if(!MOCK && navigator.onLine === false) return Promise.reject(new Error('offline'));
+    var t0 = performance.now();
     var p = api('cardImage', { contactId:id, side:side, size:size }, { silent:true }).then(function(r){
       delete IMAGE_FETCHES[key];
-      if(r && r.ok){ IMAGE_CACHE[key] = r.data; return r.data; }
+      if(r && r.ok){
+        lruPut_(lru, key, r.data);
+        PERF.image = { ms: Math.round(performance.now() - t0), size:size, kb: Math.round(String(r.data.image || '').length * 0.75 / 1024), at: Date.now() };
+        return r.data;
+      }
       if(r && r.error==='auth'){ doLogout(); }
       throw new Error('cardImage_failed');
     }, function(err){
@@ -951,55 +972,87 @@
     if(img.complete && img.naturalWidth){ apply(); } else { img.addEventListener('load', apply); }
   }
 
-  // 人物詳細/整理モード共用の名刺画像サムネ部品。
-  // 画像が無い人物（Eight時代）は container を空にし、枠自体を出さない（CSSの :empty で非表示）。
+  // 人物詳細/整理モード共用の名刺画像部品。文字情報は端末内データで描画済みで、画像はその後に出す。
+  //  表が無い(rec.img&1 が 0)人物は枠を出さず通信もしない。
+  //  ①サムネ（旧DBの thumbs にあればそれを即表示。無ければ cardImage thumb）→ ②表の lite に差し替え → ③裏があれば裏の lite を先読み（表示は「裏」チップを押したとき）
+  //  オフラインでは①の手元のサムネだけを表示し、通信はしない（エラー表示もしない）。原寸(full)は拡大したときだけ。
   function renderCardImageBox(container, id){
     if(!container) return;
     container.setAttribute('data-cardimg-id', id);
+    container._cs = null;
+    var rec = LF.recs[id];
+    if(!rec || !(rec.img & 1)){ container.innerHTML = ''; return; }
+    var hasBack = !!(rec.img & 2);
+    var online = MOCK || navigator.onLine !== false;
     container.innerHTML = '<div class="cardimg-placeholder">名刺画像</div>';
     function stillCurrent(){ return container.getAttribute('data-cardimg-id') === id; }
-    fetchCardImage(id, 'front', 'thumb').then(function(front){
-      if(!stillCurrent()) return;
-      if(!front || !front.image || !front.hasFront){ container.innerHTML=''; return; }
-      paintCardImageBox(container, id, front);
-    }).catch(function(){
-      if(stillCurrent()) container.innerHTML='';
+    var thumbP = (rec.th ? idbGet('thumbs', rec.th).catch(function(){ return null; }) : Promise.resolve(null)).then(function(b64){
+      if(b64){ return { image:b64, mime:'image/jpeg', hasFront:true, hasBack:hasBack }; }
+      if(!online) return null;
+      return fetchCardImage(id, 'front', 'thumb').catch(function(){ return null; });
+    });
+    thumbP.then(function(t){
+      if(!stillCurrent()) return null;
+      if(t && t.image){ paintCardImageBox(container, id, t); } else if(!online){ container.innerHTML = ''; }
+      if(!online) return null;
+      return fetchCardImage(id, 'front', 'lite').then(function(lite){
+        if(!stillCurrent()) return null;
+        if(lite && lite.image){ lite.hasBack = hasBack; paintCardImageBox(container, id, lite); }
+        else if(!(t && t.image)){ container.innerHTML = ''; }
+        return lite;
+      }, function(){
+        if(stillCurrent() && !(t && t.image)) container.innerHTML = '';
+        return null;
+      });
+    }).then(function(){
+      if(!stillCurrent() || !online || !hasBack) return;
+      fetchCardImage(id, 'back', 'lite').then(function(d){
+        if(stillCurrent() && container._cs && d && d.image){ container._cs.back = d; if(container._cs.side === 'back') paintCardImageBox(container, id, null); }
+      }).catch(function(){});
     });
   }
+  // 表示状態は container._cs = {id, side, front, back}。frontData を渡すと表の画像を差し替える（裏を見ている間は再描画しない）
   function paintCardImageBox(container, id, frontData){
-    var side = 'front';
-    var hasBack = !!frontData.hasBack;
-    function render(data){
+    var st = (container._cs && container._cs.id === id) ? container._cs : (container._cs = { id:id, side:'front', front:null, back:null });
+    if(frontData) st.front = frontData;
+    var hasBack = !!(st.front && st.front.hasBack);
+    function render(){
       if(container.getAttribute('data-cardimg-id') !== id) return;
-      var mime = data.mime || 'image/jpeg';
-      var sideLabel = side==='front' ? '表' : '裏';
-      var html = '<div class="cardimg-frame"><img class="cardimg-thumb" src="data:'+esc(mime)+';base64,'+data.image+'" alt="名刺画像（'+sideLabel+'）"></div>';
+      var data = st.side === 'front' ? st.front : st.back;
+      var sideLabel = st.side==='front' ? '表' : '裏';
+      var html;
+      if(data && data.image){
+        var mime = data.mime || 'image/jpeg';
+        html = '<div class="cardimg-frame"><img class="cardimg-thumb" src="data:'+esc(mime)+';base64,'+data.image+'" alt="名刺画像（'+sideLabel+'）"></div>';
+      } else {
+        html = '<div class="cardimg-placeholder">読み込み中…</div>';
+      }
       if(hasBack){
         html += '<div class="cardimg-sides">'
-          + '<div class="chip'+(side==='front'?' on':'')+'" data-side="front">表</div>'
-          + '<div class="chip'+(side==='back'?' on':'')+'" data-side="back">裏</div>'
+          + '<div class="chip'+(st.side==='front'?' on':'')+'" data-side="front">表</div>'
+          + '<div class="chip'+(st.side==='back'?' on':'')+'" data-side="back">裏</div>'
           + '</div>';
       }
       container.innerHTML = html;
-      cardFitImg(container.querySelector('.cardimg-thumb'));
-      container.querySelector('.cardimg-thumb').onclick = function(){ openCardImageModal(id, side); };
+      var img = container.querySelector('.cardimg-thumb');
+      if(img){ cardFitImg(img); img.onclick = function(){ openCardImageModal(id, st.side); }; }
       if(hasBack){
         Array.prototype.forEach.call(container.querySelectorAll('.cardimg-sides .chip'), function(chip){
           chip.onclick = function(){
-            var s = chip.getAttribute('data-side');
-            if(s===side) return;
-            side = s;
-            switchSide();
+            var s2 = chip.getAttribute('data-side');
+            if(s2 === st.side) return;
+            st.side = s2;
+            render();
+            if(s2 === 'back' && !st.back){ // 先読みが未完了なら、押した時点で取得
+              fetchCardImage(id, 'back', 'lite').then(function(d){
+                if(d && d.image){ st.back = d; if(st.side === 'back') render(); }
+              }).catch(function(){});
+            }
           };
         });
       }
     }
-    function switchSide(){
-      fetchCardImage(id, side, 'thumb').then(function(data){
-        if(data && data.image) render(data);
-      });
-    }
-    render(frontData);
+    render();
   }
 
   // 拡大モーダル（#modalRoot に描画。黒背景・中央表示・ピンチ拡大＋パン・ダブルタップで1x/2x・Esc/背景タップで閉じる）
@@ -1021,13 +1074,25 @@
     bg.addEventListener('click', function(e){ if(e.target===bg || e.target===stage){ close(); } });
 
     function loadSide(s){
-      stage.innerHTML = '<div class="imgviewloading">読み込み中…</div>';
-      fetchCardImage(id, s, 'full').then(function(data){
-        if(!data || !data.image){ stage.innerHTML='<div class="imgviewloading">画像を取得できませんでした</div>'; return; }
+      var lite = lruPeek_(IMG_LRU, id+'|'+s+'|lite'); // 手元の軽量版があれば先に出す
+      if(lite && lite.image){
+        stage.innerHTML = '<img id="imgViewImg" src="data:'+esc(lite.mime||'image/jpeg')+';base64,'+lite.image+'" alt="名刺画像">';
+        bindPinchZoom(document.getElementById('imgViewImg'));
+      } else {
+        stage.innerHTML = '<div class="imgviewloading">読み込み中…</div>';
+      }
+      fetchCardImage(id, s, 'full').then(function(data){ // 原寸は拡大したときだけ取得する
+        if(root.querySelector('#imgViewBg') !== bg) return;
+        if(!data || !data.image){ if(!lite) stage.innerHTML='<div class="imgviewloading">画像を取得できませんでした</div>'; return; }
+        var cur = document.getElementById('imgViewImg');
+        if(cur){
+          if(!cur._touched) cur.src = 'data:'+(data.mime||'image/jpeg')+';base64,'+data.image; // 拡大・移動の操作を始めていたら差し替えない
+          return;
+        }
         stage.innerHTML = '<img id="imgViewImg" src="data:'+esc(data.mime||'image/jpeg')+';base64,'+data.image+'" alt="名刺画像">';
         bindPinchZoom(document.getElementById('imgViewImg'));
       }).catch(function(){
-        stage.innerHTML = '<div class="imgviewloading">画像を取得できませんでした</div>';
+        if(!lite) stage.innerHTML = '<div class="imgviewloading">画像を取得できませんでした</div>';
       });
     }
     loadSide(initialSide || 'front');
@@ -1047,7 +1112,7 @@
     function reset(){ scale=1; panX=0; panY=0; apply(); }
     function toggleZoom(){ scale = scale>1 ? 1 : 2; panX=0; panY=0; apply(); }
     img.addEventListener('touchstart', function(e){
-      moved=false;
+      img._touched = true; moved=false;
       if(e.touches.length===2){
         e.preventDefault();
         startDist = dist(e.touches[0], e.touches[1]);
@@ -1083,7 +1148,7 @@
       if(scale<=1){ panX=0; panY=0; apply(); }
     }, {passive:false});
     // デスクトップ（マウス操作）でのダブルタップ相当
-    img.addEventListener('dblclick', function(){ toggleZoom(); });
+    img.addEventListener('dblclick', function(){ img._touched = true; toggleZoom(); });
     apply();
   }
 
@@ -1675,7 +1740,8 @@
     renderCardImageBox(EL('reviewImageBox'), item.id);
     // 次の1人のサムネを先読み（キャッシュに載せるだけ。表示はしない）
     var nextItem = reviewState.list[reviewState.index+1];
-    if(nextItem){ fetchCardImage(nextItem.id, 'front', 'thumb').catch(function(){}); }
+    var nextRec = nextItem && LF.recs[nextItem.id];
+    if(nextRec && (nextRec.img & 1) && (MOCK || navigator.onLine !== false)){ fetchCardImage(nextItem.id, 'front', 'lite').catch(function(){}); }
   }
   function markLocalOrganized(id, val){
     reviewState.list.forEach(function(p){ if(p.id===id) p.organized=val; });
@@ -2040,6 +2106,8 @@
   // MOCK_DB の1人 → sync のレコード形式（空の項目・既定値はキーごと省略）
   function mockSyncRecord_(p){
     var rec = { id:p.card.id, rev:MOCK_REV, card:{} };
+    var dg = String(p.card.id||'').replace(/\D/g,''), ld = dg.slice(-1);
+    if(dg !== '' && parseInt(ld,10)%2 === 0){ rec.img = 1 | (ld==='2' ? 2 : 0); } // cardImage のモックと同じ規則（末尾が偶数なら表あり、2なら裏も）
     Object.keys(p.card).forEach(function(k){ if(k!=='id' && p.card[k]) rec.card[k] = p.card[k]; });
     var crm = {};
     if(p.crm.organized) crm.organized = true;
@@ -2757,6 +2825,7 @@
     var ok = false;
     try { ok = await lfSync({ full:true }); } finally { hideBusy(); }
     lfMarkReady_();
+    lfKick_(); // 未送信の操作が残っていれば（ログアウト→再ログイン直後など）全件取得後に送る
     if(ok){
       PERF.bootMs = Math.round(performance.now());
       eightSetHeaderVars();
