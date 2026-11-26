@@ -63,6 +63,19 @@ var TOKEN_TTL_DAYS = 180; // last_seenからの有効期限（延長あり）
 var AUTH_CACHE_SEC = 600; // トークン検証OKの結果を10分キャッシュ（last_seen書き込み頻度を抑える）
 var THUMB_MAX_IDS = 30; // getThumbs 1回あたりの最大件数
 
+// ====== ローカルファースト: 差分同期 ======
+var UPDATED_COL = 'updatedAt';   // 名刺DB: 行（とその人物管理・接触履歴）を最後に変更した日時 'yyyy-MM-dd HH:mm:ss'
+var REV_COL = 'syncRev';         // 名刺DB: 変更時の通し番号（整数・単調増加）。空は 0 扱い
+var SYNC_REV_PROP = 'SYNC_REV';            // 確定済みの最新 rev
+var SYNC_FULL_PROP = 'SYNC_FULL_REV';      // これより古い rev の端末には全件を返す（完全削除・一括取込・手動編集後）
+var SYNC_PROP_PREFIX_ = '';                // テスト時のみ差し替える（本番のプロパティを汚さない）
+var SYNC_NEXT_ = 0, SYNC_DIRTY_ = false, SYNC_COLS_ = null; // 1回の実行内の状態
+var SYNC_IDS_MAX = 500;                    // sync の ids モードで1回に返す最大件数
+// 書き込み action の二重実行防止（opId）。CacheService の上限は6時間
+var OP_ACTIONS = ['savePerson', 'updateNickname', 'markOrganized', 'addContact', 'snsMarkChecked', 'snsSave', 'snsRemove', 'bulkContactApply', 'deleteCards', 'restoreCards'];
+var OP_PENDING_SEC = 180, OP_DONE_SEC = 21600;
+var LITE_EDGE = 900;             // cardImage size:'lite' の長辺(px)
+
 var SS_CACHE_ = null;
 function ss_() { // 1回の実行内では openById を1度だけ（各 action が複数シートを読むため）
   if (!SS_CACHE_) SS_CACHE_ = SpreadsheetApp.openById(SPREADSHEET_ID);
@@ -96,92 +109,8 @@ function doPost(e) {
     if (!authRes.ok) {
       Utilities.sleep(800); // 総当たり対策の軽い遅延
       out = { ok: false, error: authRes.error || 'auth' };
-    } else if (body.action === 'ping') {
-      out = { ok: true };
-    } else if (body.action === 'login') {
-      out = login_(body);
-    } else if (body.action === 'logout') {
-      out = logout_(body);
-    } else if (body.action === 'listLite') {
-      out = listLite_(body);
-    } else if (body.action === 'listDelta') {
-      out = listDelta_(body);
-    } else if (body.action === 'searchText') {
-      out = searchText_(body);
-    } else if (body.action === 'deleteCards') {
-      out = deleteCards_(body);
-    } else if (body.action === 'restoreCards') {
-      out = restoreCards_(body);
-    } else if (body.action === 'listTrash') {
-      out = listTrash_(body);
-    } else if (body.action === 'purgeCards') {
-      out = purgeCards_(body);
-    } else if (body.action === 'getThumbs') {
-      out = getThumbs_(body);
-    } else if (body.action === 'setThumb') {
-      out = setThumb_(body);
-    } else if (body.action === 'filters') {
-      out = { ok: true, data: getFilters() };
-    } else if (body.action === 'search') {
-      out = { ok: true, data: searchCards(body.q || {}) };
-    } else if (body.action === 'addCard') {
-      out = addCardToSheet(body.card || {});
-    } else if (body.action === 'bootstrap') {
-      out = bootstrap_(body);
-    } else if (body.action === 'cardImage') {
-      out = cardImage_(body);
-    } else if (body.action === 'attachImages') {
-      out = attachImages_(body);
-    } else if (body.action === 'cardsWithoutImage') {
-      out = { ok: true, data: cardsWithoutImage_() };
-    } else if (body.action === 'cardsWithoutThumb') {
-      out = { ok: true, data: cardsWithoutThumb_() };
-    } else if (body.action === 'stats') {
-      out = { ok: true, data: computeStats_() };
-    } else if (body.action === 'newCards') {
-      out = { ok: true, data: getNewCards_(body) };
-    } else if (body.action === 'person') {
-      out = getPerson_(body);
-    } else if (body.action === 'savePerson') {
-      out = savePersonToSheet_(body);
-    } else if (body.action === 'updateNickname') {
-      out = updateNickname_(body);
-    } else if (body.action === 'markOrganized') {
-      out = markOrganizedInSheet_(body);
-    } else if (body.action === 'addContact') {
-      out = addContactToSheet_(body);
-    } else if (body.action === 'eventNames') {
-      out = { ok: true, data: getEventNames_() };
-    } else if (body.action === 'tags') {
-      out = { ok: true, data: getTags_() };
-    } else if (body.action === 'snsMarkChecked') {
-      out = snsMarkCheckedInSheet_(body);
-    } else if (body.action === 'bulkContactPreview') {
-      out = bulkContactPreview_(body);
-    } else if (body.action === 'bulkContactApply') {
-      out = bulkContactApply_(body);
-    } else if (body.action === 'snsDetectFromSite') {
-      out = snsDetectFromSite_(body);
-    } else if (body.action === 'snsSearchLinks') {
-      out = snsSearchLinks_(body);
-    } else if (body.action === 'snsSave') {
-      out = snsSaveToSheet_(body);
-    } else if (body.action === 'snsRemove') {
-      out = snsRemoveFromSheet_(body);
-    } else if (body.action === 'scanCard') {
-      out = scanCard_(body);
-    } else if (body.action === 'listDrafts') {
-      out = listDrafts_(body);
-    } else if (body.action === 'retryDraft') {
-      out = retryDraft_(body);
-    } else if (body.action === 'confirmDraft') {
-      out = confirmDraft_(body);
-    } else if (body.action === 'discardDraft') {
-      out = discardDraft_(body);
-    } else if (body.action === 'draftImage') {
-      out = draftImage_(body);
     } else {
-      out = { ok: false, error: 'unknown_action' };
+      out = runWithOpId_(body, function () { return route_(body); });
     }
   } catch (err) {
     // 例外の中身（シート名・スタック等）は応答に出さずログにだけ残す
@@ -190,6 +119,141 @@ function doPost(e) {
   }
   return ContentService.createTextOutput(JSON.stringify(out))
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+// 認証済みリクエストの action 振り分け
+function route_(body) {
+  var out;
+  if (body.action === 'ping') {
+    out = { ok: true };
+  } else if (body.action === 'login') {
+    out = login_(body);
+  } else if (body.action === 'logout') {
+    out = logout_(body);
+  } else if (body.action === 'listLite') {
+    out = listLite_(body);
+  } else if (body.action === 'listDelta') {
+    out = listDelta_(body);
+  } else if (body.action === 'searchText') {
+    out = searchText_(body);
+  } else if (body.action === 'deleteCards') {
+    out = deleteCards_(body);
+  } else if (body.action === 'restoreCards') {
+    out = restoreCards_(body);
+  } else if (body.action === 'listTrash') {
+    out = listTrash_(body);
+  } else if (body.action === 'purgeCards') {
+    out = purgeCards_(body);
+  } else if (body.action === 'getThumbs') {
+    out = getThumbs_(body);
+  } else if (body.action === 'setThumb') {
+    out = setThumb_(body);
+  } else if (body.action === 'filters') {
+    out = { ok: true, data: getFilters() };
+  } else if (body.action === 'search') {
+    out = { ok: true, data: searchCards(body.q || {}) };
+  } else if (body.action === 'addCard') {
+    out = addCardToSheet(body.card || {});
+  } else if (body.action === 'bootstrap') {
+    out = bootstrap_(body);
+  } else if (body.action === 'cardImage') {
+    out = cardImage_(body);
+  } else if (body.action === 'attachImages') {
+    out = attachImages_(body);
+  } else if (body.action === 'cardsWithoutImage') {
+    out = { ok: true, data: cardsWithoutImage_() };
+  } else if (body.action === 'cardsWithoutThumb') {
+    out = { ok: true, data: cardsWithoutThumb_() };
+  } else if (body.action === 'stats') {
+    out = { ok: true, data: computeStats_() };
+  } else if (body.action === 'newCards') {
+    out = { ok: true, data: getNewCards_(body) };
+  } else if (body.action === 'person') {
+    out = getPerson_(body);
+  } else if (body.action === 'savePerson') {
+    out = savePersonToSheet_(body);
+  } else if (body.action === 'updateNickname') {
+    out = updateNickname_(body);
+  } else if (body.action === 'markOrganized') {
+    out = markOrganizedInSheet_(body);
+  } else if (body.action === 'addContact') {
+    out = addContactToSheet_(body);
+  } else if (body.action === 'eventNames') {
+    out = { ok: true, data: getEventNames_() };
+  } else if (body.action === 'tags') {
+    out = { ok: true, data: getTags_() };
+  } else if (body.action === 'snsMarkChecked') {
+    out = snsMarkCheckedInSheet_(body);
+  } else if (body.action === 'bulkContactPreview') {
+    out = bulkContactPreview_(body);
+  } else if (body.action === 'bulkContactApply') {
+    out = bulkContactApply_(body);
+  } else if (body.action === 'snsDetectFromSite') {
+    out = snsDetectFromSite_(body);
+  } else if (body.action === 'snsSearchLinks') {
+    out = snsSearchLinks_(body);
+  } else if (body.action === 'snsSave') {
+    out = snsSaveToSheet_(body);
+  } else if (body.action === 'snsRemove') {
+    out = snsRemoveFromSheet_(body);
+  } else if (body.action === 'scanCard') {
+    out = scanCard_(body);
+  } else if (body.action === 'listDrafts') {
+    out = listDrafts_(body);
+  } else if (body.action === 'retryDraft') {
+    out = retryDraft_(body);
+  } else if (body.action === 'confirmDraft') {
+    out = confirmDraft_(body);
+  } else if (body.action === 'discardDraft') {
+    out = discardDraft_(body);
+  } else if (body.action === 'draftImage') {
+    out = draftImage_(body);
+  } else if (body.action === 'sync') {
+    out = sync_(body);
+  } else {
+    out = { ok: false, error: 'unknown_action' };
+  }
+  return out;
+}
+
+// 書き込み action の二重実行防止。opId（クライアントが操作ごとに採番）が同じ再送は、実行済みなら前回の結果を
+// replayed:true 付きで返し、実行中なら in_progress を返す。失敗した op は再実行できるようキーを消す。
+function runWithOpId_(body, fn) {
+  var action = String((body && body.action) || '');
+  var opId = body && body.opId;
+  if (OP_ACTIONS.indexOf(action) < 0 || typeof opId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(opId)) return fn();
+  var key = 'op:' + opId;
+  var cache = CacheService.getScriptCache();
+  var lock = LockService.getScriptLock();
+  var hit;
+  lock.waitLock(20000);
+  try {
+    hit = cache.get(key);
+    if (!hit) cache.put(key, 'P', OP_PENDING_SEC);
+  } finally {
+    lock.releaseLock(); // 各 action が自分でロックを取るので、ここでは判定だけで解放する
+  }
+  if (hit === 'P') return { ok: false, error: 'in_progress' };
+  if (hit) {
+    var prev;
+    try { prev = JSON.parse(hit); } catch (e) { prev = { ok: true, data: {} }; }
+    prev.replayed = true;
+    return prev;
+  }
+  var out;
+  try {
+    out = fn();
+  } catch (e) {
+    try { cache.remove(key); } catch (e2) { /* noop */ }
+    throw e;
+  }
+  if (out && out.ok) {
+    try { cache.put(key, JSON.stringify(out), OP_DONE_SEC); }
+    catch (e) { try { cache.put(key, '{"ok":true,"data":{}}', OP_DONE_SEC); } catch (e2) { /* noop */ } }
+  } else {
+    try { cache.remove(key); } catch (e) { /* noop */ }
+  }
+  return out;
 }
 
 // ====== 認証 ======
@@ -301,7 +365,10 @@ function auth_(payload) {
   if (cache.get(cacheKey) === '1') return { ok: true };
   var found = findDeviceByHash_(hash);
   if (!found) return { ok: false, error: 'AUTH' };
-  if (isTrue_(found.values[found.c['revoked']])) return { ok: false, error: 'AUTH' };
+  if (isTrue_(found.values[found.c['revoked']])) {
+    // cv(クライアントのプロトコル版)が 2 以上なら失効を専用コードで知らせる（旧フロントは従来どおり AUTH）
+    return { ok: false, error: (parseInt(payload && payload.cv, 10) >= 2) ? 'REVOKED' : 'AUTH' };
+  }
   var lastSeenRaw = found.values[found.c['last_seen']];
   var lastSeenDate = lastSeenRaw instanceof Date ? lastSeenRaw : new Date(String(lastSeenRaw || '').replace(' ', 'T'));
   if (isNaN(lastSeenDate.getTime())) lastSeenDate = new Date(0);
@@ -485,10 +552,12 @@ function historyDateFields_() { return ['contactDate', 'followDate', 'createdAt'
 // '2026-09-08' 等の文字列がDateへ自動変換されるのを防ぐ。
 function writeSheetRow_(sheet, header, rowNum, record, dateFields) {
   var values = header.map(function (h) { return safeCell_(record.hasOwnProperty(h) ? record[h] : ''); });
+  var fmtCells = [];
   dateFields.forEach(function (f) {
     var idx = header.indexOf(f);
-    if (idx >= 0) sheet.getRange(rowNum, idx + 1).setNumberFormat('@');
+    if (idx >= 0) fmtCells.push('R' + rowNum + 'C' + (idx + 1)); // R1C1 表記
   });
+  if (fmtCells.length) sheet.getRangeList(fmtCells).setNumberFormat('@'); // 日付列の書式を1回の呼び出しで
   sheet.getRange(rowNum, 1, 1, header.length).setValues([values]);
 }
 
@@ -724,7 +793,10 @@ function importEightCsv(fileId) {
       return safeCell_(record.hasOwnProperty(key2) ? record[key2] : '');
     }));
   }
-  if (append.length) sh.getRange(sh.getLastRow() + 1, 1, append.length, header.length).setValues(append);
+  if (append.length) {
+    sh.getRange(sh.getLastRow() + 1, 1, append.length, header.length).setValues(append);
+    forceFullSync_(); invalidateBootstrapCache_(); // 一括取込は全端末が全件を取り直す
+  }
   return append.length;
 }
 
@@ -885,6 +957,7 @@ function addCardToSheet(card) {
   lock.waitLock(10000);
   try {
     var sh = ensureSheet_();
+    ensureSyncCols_(sh); // updatedAt / syncRev 列（無ければバックアップ後に追加）。readAll_ より前に
     var d = readAll_();
     var header = d.header;
     var c = colIndex_(header);
@@ -990,6 +1063,7 @@ function addCardToSheet(card) {
     // importBatchId列があれば値を入れる(card.batch_idがあればそれ、無ければscan-YYYYMMDD)
     var batchId = String(card.batch_id || '').trim() || ('scan-' + Utilities.formatDate(new Date(), 'JST', 'yyyyMMdd'));
     record[BATCH_COL] = batchId;
+    record[UPDATED_COL] = nowStamp_(); record[REV_COL] = nextRev_(); SYNC_DIRTY_ = true; // 書く経路だけ dirty にする
 
     // 一覧表示用サムネ: base64をDrive(既存の私的フォルダ)に保存し、fileIdをthumbFileId列に記録
     if (listThumbB64) {
@@ -1027,12 +1101,12 @@ function addCardToSheet(card) {
         addDupTagToPerson_(pd, pm, newId, dupCands, { n: pd.sheet.getLastRow() + 1 });
       } catch (e) { Logger.log('addCard: 重複候補タグの付与に失敗（登録は継続）: ' + newId + ' ' + e); }
     }
-    invalidateBootstrapCache_();
     var imageIds = null;
     if (card.images) {
       try { imageIds = saveCardImages_(newId, card.images); }
       catch (e) { Logger.log('addCard: 画像保存に失敗（登録は継続）: ' + newId + ' ' + e); }
     }
+    invalidateBootstrapCache_(); // 画像保存まで終えてから rev を確定する
     return { ok: true, duplicate: false, row: newRowNum, id: newId, images: imageIds, dupCandidates: dupCands.length ? dupCands : undefined };
   } finally {
     lock.releaseLock();
@@ -1380,6 +1454,8 @@ function savePersonToSheet_(input) {
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
+    var g = cardGuard_(id);
+    if (g.error) return { ok: false, error: g.error };
     setupSnsBulkColumns_();
     var personD = readSheet_(PERSON_SHEET);
     var header = personD.header;
@@ -1410,6 +1486,7 @@ function savePersonToSheet_(input) {
 
     var rowNum = rowIdx < 0 ? personD.sheet.getLastRow() + 1 : rowIdx + 2;
     writeSheetRow_(personD.sheet, header, rowNum, record, personDateFields_());
+    touchRows_(g.idx, [id]);
     invalidateBootstrapCache_();
     return { ok: true, data: { id: id, organized: organized, updatedAt: now } };
   } finally {
@@ -1434,6 +1511,8 @@ function updateNickname_(input) {
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
+    var g = cardGuard_(id);
+    if (g.error) return { ok: false, error: g.error };
     setupSnsBulkColumns_(); // nickname 列が無ければ末尾に追加（ヘッダー名で特定。既存列は触らない）
     var personD = readSheet_(PERSON_SHEET);
     var header = personD.header;
@@ -1450,6 +1529,7 @@ function updateNickname_(input) {
     record.updatedAt = now;
     var rowNum = rowIdx < 0 ? personD.sheet.getLastRow() + 1 : rowIdx + 2;
     writeSheetRow_(personD.sheet, header, rowNum, record, personDateFields_());
+    touchRows_(g.idx, [id]);
     invalidateBootstrapCache_();
     return { ok: true, data: { id: id, nickname: nick, updatedAt: now } };
   } finally {
@@ -1465,6 +1545,8 @@ function markOrganizedInSheet_(input) {
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
+    var g = cardGuard_(id);
+    if (g.error) return { ok: false, error: g.error };
     setupSnsBulkColumns_();
     var personD = readSheet_(PERSON_SHEET);
     var header = personD.header;
@@ -1481,6 +1563,7 @@ function markOrganizedInSheet_(input) {
     record.updatedAt = now;
     var rowNum = rowIdx < 0 ? personD.sheet.getLastRow() + 1 : rowIdx + 2;
     writeSheetRow_(personD.sheet, header, rowNum, record, personDateFields_());
+    touchRows_(g.idx, [id]);
     invalidateBootstrapCache_();
     return { ok: true, data: { id: id, organized: organized } };
   } finally {
@@ -1502,6 +1585,8 @@ function addContactToSheet_(input) {
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
+    var g = cardGuard_(id);
+    if (g.error) return { ok: false, error: g.error };
     setupSnsBulkColumns_();
     var histD = readSheet_(HISTORY_SHEET);
     var hc = histD.c, header = histD.header;
@@ -1518,6 +1603,7 @@ function addContactToSheet_(input) {
     };
     var rowNum = histD.sheet.getLastRow() + 1;
     writeSheetRow_(histD.sheet, header, rowNum, record, historyDateFields_());
+    touchRows_(g.idx, [id]);
     invalidateBootstrapCache_();
     return { ok: true, data: { created: true, duplicate: false, label: label } };
   } finally {
@@ -1571,6 +1657,8 @@ function snsMarkCheckedInSheet_(input) {
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
+    var g = cardGuard_(id);
+    if (g.error) return { ok: false, error: g.error };
     setupSnsBulkColumns_();
     var personD = readSheet_(PERSON_SHEET);
     var header = personD.header;
@@ -1587,6 +1675,7 @@ function snsMarkCheckedInSheet_(input) {
     record.updatedAt = now;
     var rowNum = rowIdx < 0 ? personD.sheet.getLastRow() + 1 : rowIdx + 2;
     writeSheetRow_(personD.sheet, header, rowNum, record, personDateFields_());
+    touchRows_(g.idx, [id]);
     invalidateBootstrapCache_();
     return { ok: true, data: { id: id, snsCheckedAt: now } };
   } finally {
@@ -1685,6 +1774,7 @@ function saveCardImages_(contactId, images) {
     any = true;
   });
   if (!any) throw new Error('no_images');
+  touchCards_([contactId]); // rev の確定は呼び出し元（invalidateBootstrapCache_）
   return out;
 }
 
@@ -1708,6 +1798,7 @@ function attachImages_(input) {
       Logger.log('attachImages: ' + id + ' ' + msg);
       return { ok: false, error: 'drive_error' };
     }
+    invalidateBootstrapCache_();
     return { ok: true, data: { contactId: id, imageFrontId: ids.imageFrontId || '', imageFrontThumbId: ids.imageFrontThumbId || '', imageBackId: ids.imageBackId || '', imageBackThumbId: ids.imageBackThumbId || '' } };
   } finally {
     lock.releaseLock();
@@ -1720,7 +1811,8 @@ function cardImage_(input) {
   var id = String(input.contactId || input.id || '').trim();
   if (!id) return { ok: false, error: 'missing_id' };
   var side = input.side === 'back' ? 'back' : 'front';
-  var size = input.size === 'full' ? 'full' : 'thumb';
+  var size = input.size === 'full' ? 'full' : (input.size === 'lite' ? 'lite' : 'thumb');
+  var wantFull = size !== 'thumb'; // lite は full 列を優先（無ければ thumb 列）
   var d = readCards_(['id'].concat(IMAGE_COLS)), c = colIndex_(d.header);
   var row = null;
   for (var i = 0; i < d.rows.length; i++) { if (String(d.rows[i][c['id']]) === id) { row = d.rows[i]; break; } }
@@ -1728,18 +1820,47 @@ function cardImage_(input) {
   var g = function (col) { return c[col] !== undefined ? String(row[c[col]] || '').trim() : ''; };
   var hasFront = !!(g('imageFrontId') || g('imageFrontThumbId'));
   var hasBack = !!(g('imageBackId') || g('imageBackThumbId'));
-  var col = (side === 'front' ? 'imageFront' : 'imageBack') + (size === 'full' ? 'Id' : 'ThumbId');
+  var col = (side === 'front' ? 'imageFront' : 'imageBack') + (wantFull ? 'Id' : 'ThumbId');
   var fileId = g(col);
   // サムネが無く full だけある（またはその逆）場合はもう一方で代替
-  if (!fileId) fileId = g((side === 'front' ? 'imageFront' : 'imageBack') + (size === 'full' ? 'ThumbId' : 'Id'));
+  if (!fileId) fileId = g((side === 'front' ? 'imageFront' : 'imageBack') + (wantFull ? 'ThumbId' : 'Id'));
   if (!fileId) return { ok: true, data: { image: null, mime: 'image/jpeg', hasFront: hasFront, hasBack: hasBack } };
   try {
-    var blob = DriveApp.getFileById(fileId).getBlob();
-    return { ok: true, data: { image: Utilities.base64Encode(blob.getBytes()), mime: blob.getContentType() || 'image/jpeg', hasFront: hasFront, hasBack: hasBack } };
+    var lite = size === 'lite' ? liteImageBlob_(fileId) : null; // 縮小版が取れなければ元ファイルを返す
+    var blob = lite || DriveApp.getFileById(fileId).getBlob();
+    var data = { image: Utilities.base64Encode(blob.getBytes()), mime: blob.getContentType() || 'image/jpeg', hasFront: hasFront, hasBack: hasBack };
+    if (size === 'lite') data.lite = !!lite;
+    return { ok: true, data: data };
   } catch (e) {
     Logger.log('cardImage: 取得失敗 ' + id + ' ' + col + ' ' + e);
     return { ok: true, data: { image: null, mime: 'image/jpeg', hasFront: hasFront, hasBack: hasBack, error: 'drive_error' } };
   }
+}
+
+// Drive に縮小させた画像 blob を返す（追加スコープ不要: drive / script.external_request のみ）。取れなければ null
+//  1) drive.google.com/thumbnail?id=..&sz=s900   2) Drive API v3 の thumbnailLink の =s<数字> を =s900 にして取得
+function liteImageBlob_(fileId) {
+  try {
+    var headers = { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() };
+    var opts = { headers: headers, muteHttpExceptions: true, followRedirects: true };
+    var asImage = function (resp) {
+      if (resp.getResponseCode() !== 200) return null;
+      var blob = resp.getBlob();
+      var ct = String((blob && blob.getContentType()) || '');
+      return ct.indexOf('image/') === 0 && blob.getBytes().length > 0 ? blob : null;
+    };
+    var b = asImage(UrlFetchApp.fetch('https://drive.google.com/thumbnail?id=' + encodeURIComponent(fileId) + '&sz=s' + LITE_EDGE, opts));
+    if (b) return b;
+    var meta = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(fileId) + '?fields=thumbnailLink', opts);
+    if (meta.getResponseCode() === 200) {
+      var link = String((JSON.parse(meta.getContentText()) || {}).thumbnailLink || '');
+      if (link) {
+        b = asImage(UrlFetchApp.fetch(link.replace(/=s\d+$/, '=s' + LITE_EDGE), opts));
+        if (b) return b;
+      }
+    }
+  } catch (e) { Logger.log('liteImageBlob_: ' + fileId + ' ' + e); }
+  return null;
 }
 
 // 画像未登録で備考に元ファイル名（scan:<name>）がある人物の一覧（バックフィル用）
@@ -1859,6 +1980,7 @@ function bootCacheKeysAll_() {
 function invalidateBootstrapCache_() {
   try { CacheService.getScriptCache().removeAll(bootCacheKeysAll_()); } catch (e) { /* noop */ }
   bumpListVersion_();
+  commitRev_(); // 行の書き込み → flush → rev プロパティ更新、の順（sync が取りこぼさないため）
 }
 function bootCacheGet_(key) {
   try {
@@ -2080,11 +2202,308 @@ function setThumb_(body) {
       c2[THUMB_COL] = header.length;
     }
     sh.getRange(rowIdx + 2, c2[THUMB_COL] + 1).setValue(thumbFileId);
+    touchCards_([id]);
     invalidateBootstrapCache_();
     return { ok: true, data: { thumbFileId: thumbFileId } };
   } finally {
     lock.releaseLock();
   }
+}
+
+/* ==================================================================
+ *  ローカルファースト: 変更追跡（名刺DB の updatedAt / syncRev）と差分同期 sync
+ *  書き込み action は各ロック内で対象行を touch（rev を振る）し、invalidateBootstrapCache_ で rev を確定する。
+ *  人物管理・接触履歴だけの変更でも名刺DB行を touch する（sync は名刺DB の syncRev だけで変更を検知する）。
+ * ================================================================== */
+function syncProp_(k) { return SYNC_PROP_PREFIX_ + k; }
+function syncRevCommitted_() {
+  return parseInt(PropertiesService.getScriptProperties().getProperty(syncProp_(SYNC_REV_PROP)), 10) || 0;
+}
+// この実行で振る rev（実行内で1つ。確定は commitRev_）
+function nextRev_() { return SYNC_NEXT_ || (SYNC_NEXT_ = syncRevCommitted_() + 1); }
+// 書き込みがあった実行の最後に呼ぶ。行の書き込み → flush → プロパティ更新の順（sync が取りこぼさないため）
+function commitRev_() {
+  if (!SYNC_DIRTY_) return;
+  if (SYNC_NEXT_) {
+    try { SpreadsheetApp.flush(); } catch (e) { /* noop */ }
+    PropertiesService.getScriptProperties().setProperty(syncProp_(SYNC_REV_PROP), String(SYNC_NEXT_));
+  }
+  SYNC_DIRTY_ = false; SYNC_NEXT_ = 0;
+}
+// これより古い rev の端末には全件を返させる（行の完全削除・一括取込・シートの手動編集のあと）
+function forceFullSync_() {
+  var r = nextRev_(); SYNC_DIRTY_ = true;
+  PropertiesService.getScriptProperties().setProperty(syncProp_(SYNC_FULL_PROP), String(r));
+  commitRev_();
+  return r;
+}
+// GASエディタから手動実行用: スプレッドシートを手で編集した後に実行すると、全端末が次回全件を取り直す
+function forceFullSync() {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var r = forceFullSync_();
+    Logger.log('forceFullSync: SYNC_FULL_REV=' + r);
+    return r;
+  } finally { lock.releaseLock(); }
+}
+
+// 名刺DB に updatedAt / syncRev 列があることを保証し、0始まりの列番号 {upd, rev, header} を返す。
+// 列を足す前に、対象シートを「<シート名>_bak_<yyyyMMddHHmm>」として複製する（複製名は SYNC_BAK_SHEET に記録）。
+function ensureSyncCols_(sh) {
+  var ss = ss_(), name = sh.getName();
+  if (SYNC_COLS_ && SYNC_COLS_.ss === ss && SYNC_COLS_.name === name) return SYNC_COLS_.cols;
+  var lastCol = Math.max(sh.getLastColumn(), 1);
+  var header = sh.getRange(1, 1, 1, lastCol).getValues()[0];
+  var c = colIndex_(header);
+  if (c[UPDATED_COL] === undefined || c[REV_COL] === undefined) {
+    var bakName = name + '_bak_' + Utilities.formatDate(new Date(), 'JST', 'yyyyMMddHHmm');
+    if (!ss.getSheetByName(bakName)) {
+      sh.copyTo(ss).setName(bakName);
+      PropertiesService.getScriptProperties().setProperty(syncProp_('SYNC_BAK_SHEET'), bakName);
+      Logger.log('同期用の列を追加する前にシートを複製しました: ' + bakName);
+    }
+    var add = [];
+    if (c[UPDATED_COL] === undefined) add.push(UPDATED_COL);
+    if (c[REV_COL] === undefined) add.push(REV_COL); // 両方無ければ updatedAt, syncRev の順で隣り合う
+    sh.getRange(1, header.length + 1, 1, add.length).setValues([add]);
+    if (add.indexOf(UPDATED_COL) >= 0) {
+      sh.getRange(1, header.length + add.indexOf(UPDATED_COL) + 1, Math.max(sh.getMaxRows(), 2), 1).setNumberFormat('@');
+    }
+    header = header.concat(add);
+    c = colIndex_(header);
+  }
+  var cols = { upd: c[UPDATED_COL], rev: c[REV_COL], header: header };
+  SYNC_COLS_ = { ss: ss, name: name, cols: cols };
+  return cols;
+}
+// GASエディタから手動実行用（列だけ先に作る。書き込み action でも自動作成されるので必須ではない）
+function setupSyncColumns() {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var sh = getSheet_();
+    var h = sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getValues()[0], hc = colIndex_(h);
+    var had = hc[UPDATED_COL] !== undefined && hc[REV_COL] !== undefined;
+    var cols = ensureSyncCols_(sh);
+    var bak = had ? '' : String(PropertiesService.getScriptProperties().getProperty(syncProp_('SYNC_BAK_SHEET')) || '');
+    Logger.log('setupSyncColumns: ' + (had ? '追加なし' : '追加しました（バックアップ: ' + bak + '）') + ' updatedAt=' + (cols.upd + 1) + '列目 syncRev=' + (cols.rev + 1) + '列目');
+    return { added: !had, backup: bak, updatedAtCol: cols.upd + 1, syncRevCol: cols.rev + 1 };
+  } finally { lock.releaseLock(); }
+}
+
+// id 列・deletedAt 列を1回ずつ読んで行番号の索引を作る（ロック内で呼ぶ）。ids を渡せばその id だけ索引に入れる
+function cardIndex_(ids) {
+  var sh = getSheet_();
+  var cols = ensureSyncCols_(sh);
+  var n = Math.max(sh.getLastRow() - 1, 0);
+  var idx = { sh: sh, cols: cols, n: n, rowById: {}, deletedById: {} };
+  if (n < 1) return idx;
+  var header = sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getValues()[0];
+  var c = colIndex_(header);
+  var want = null;
+  if (ids) { want = {}; ids.forEach(function (x) { want[String(x)] = true; }); }
+  var idVals = sh.getRange(2, c['id'] + 1, n, 1).getValues();
+  var delVals = c[DELETED_COL] !== undefined ? sh.getRange(2, c[DELETED_COL] + 1, n, 1).getValues() : null;
+  for (var i = 0; i < n; i++) {
+    var id = String(idVals[i][0] == null ? '' : idVals[i][0]);
+    if (!id || idx.rowById.hasOwnProperty(id)) continue;
+    if (want && !want[id]) continue;
+    idx.rowById[id] = i + 2;
+    if (delVals && String(delVals[i][0] == null ? '' : delVals[i][0]).trim() !== '') idx.deletedById[id] = true;
+  }
+  return idx;
+}
+// 名刺DB の行（シート上の行番号の配列）に updatedAt と syncRev を書く（ロック内）。書いた行数を返す
+function touchRowNums_(sh, cols, rowNums) {
+  if (!rowNums || !rowNums.length) return 0;
+  var rev = nextRev_(), stamp = nowStamp_();
+  var adjacent = cols.rev === cols.upd + 1;
+  if (rowNums.length === 1) {
+    if (adjacent) sh.getRange(rowNums[0], cols.upd + 1, 1, 2).setValues([[stamp, rev]]);
+    else {
+      sh.getRange(rowNums[0], cols.upd + 1).setValue(stamp);
+      sh.getRange(rowNums[0], cols.rev + 1).setValue(rev);
+    }
+  } else {
+    // 2列だけを丸ごと読み、対象行だけ書き換えて1回で書き戻す（名刺DB の他の列には触れない）
+    var n = sh.getLastRow() - 1;
+    if (adjacent) {
+      var rng = sh.getRange(2, cols.upd + 1, n, 2), vals = rng.getValues();
+      rowNums.forEach(function (rn) { if (rn >= 2 && rn - 2 < n) { vals[rn - 2][0] = stamp; vals[rn - 2][1] = rev; } });
+      rng.setValues(vals);
+    } else {
+      var rU = sh.getRange(2, cols.upd + 1, n, 1), vU = rU.getValues();
+      var rR = sh.getRange(2, cols.rev + 1, n, 1), vR = rR.getValues();
+      rowNums.forEach(function (rn) { if (rn >= 2 && rn - 2 < n) { vU[rn - 2][0] = stamp; vR[rn - 2][0] = rev; } });
+      rU.setValues(vU); rR.setValues(vR);
+    }
+  }
+  SYNC_DIRTY_ = true;
+  return rowNums.length;
+}
+function touchRows_(idx, ids) {
+  var rows = [];
+  ids.forEach(function (id) { if (idx.rowById.hasOwnProperty(id)) rows.push(idx.rowById[id]); });
+  return touchRowNums_(idx.sh, idx.cols, rows);
+}
+function touchCards_(ids) { return touchRows_(cardIndex_(ids), ids); }
+// 書き込み前の確認: 名刺が無ければ not_found、削除済みなら deleted。OK なら {idx}（touchRows_ に渡す）
+function cardGuard_(id) {
+  var idx = cardIndex_([id]);
+  if (!idx.rowById.hasOwnProperty(id)) return { error: 'not_found' };
+  if (idx.deletedById[id]) return { error: 'deleted' };
+  return { idx: idx };
+}
+
+// pickExchangedFast_ と同じ方式（+9h して UTC 系メソッド）で 'yyyy-MM-dd HH:mm:ss'。Date 以外は String
+function stampFast_(v) {
+  if (v instanceof Date) {
+    var t = v.getTime();
+    if (isNaN(t)) return '';
+    var j = new Date(t + 9 * 3600000);
+    var p2 = function (n) { return (n < 10 ? '0' : '') + n; };
+    return j.getUTCFullYear() + '-' + p2(j.getUTCMonth() + 1) + '-' + p2(j.getUTCDate()) + ' ' +
+      p2(j.getUTCHours()) + ':' + p2(j.getUTCMinutes()) + ':' + p2(j.getUTCSeconds());
+  }
+  return v == null ? '' : String(v);
+}
+// 日付セルを 'yyyy-MM-dd' に（Date は pickExchangedFast_、'2026/09/08' 等の文字列は isoDate_ で正規化。直せなければそのまま）
+function syncDate_(v) {
+  if (v instanceof Date) return pickExchangedFast_(v);
+  var s = v == null ? '' : String(v);
+  if (!s || /^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  return isoDate_(s) || s;
+}
+// sync の card 部のキー名 → 名刺DB の列名（getPerson_ の card と同じキー名。id は外に出す）
+var SYNC_CARD_FIELDS_ = [['company', '会社名'], ['dept', '部署名'], ['title', '役職'], ['roleLevel', '役職レベル'], ['name', '氏名'],
+  ['industry', '業種'], ['email', 'メール'], ['postal', '郵便番号'], ['pref', '都道府県'], ['city', '市区町村'], ['address', '住所'],
+  ['telCompany', '会社TEL'], ['mobile', '携帯'], ['fax', 'Fax'], ['url', 'URL'], ['batchId', BATCH_COL], ['biko', '備考']];
+var SYNC_CRM_TEXT_ = ['importance', 'relationship', 'needs', 'canIntroduce', 'wantIntroduce', 'nextAction', 'memo', 'nickname'];
+var SYNC_SNS_KEYS_ = ['facebookUrl', 'instagramUrl', 'linkedinUrl', 'xUrl', 'youtubeUrl', 'otherSnsUrl'];
+// 人物管理の1行 → crm（既定値の項目は省略。全部既定なら null）
+function syncCrm_(pr, pc) {
+  var S = function (k) { return pc[k] !== undefined && pr[pc[k]] != null ? String(pr[pc[k]]) : ''; };
+  var o = {}, any = false;
+  if (pc['organized'] !== undefined && isTrue_(pr[pc['organized']])) { o.organized = true; any = true; }
+  SYNC_CRM_TEXT_.forEach(function (k) { var v = S(k); if (v) { o[k] = v; any = true; } });
+  var tg = pc['tags'] !== undefined ? parseTags_(pr[pc['tags']]) : [];
+  if (tg.length) { o.tags = tg; any = true; }
+  var nd = pc['nextActionDate'] !== undefined ? syncDate_(pr[pc['nextActionDate']]) : '';
+  if (nd) { o.nextActionDate = nd; any = true; }
+  return any ? o : null;
+}
+function syncSns_(pr, pc) {
+  var o = {}, any = false;
+  SYNC_SNS_KEYS_.forEach(function (k) { var v = pc[k] !== undefined && pr[pc[k]] != null ? String(pr[pc[k]]) : ''; if (v) { o[k] = v; any = true; } });
+  var ck = pc['snsCheckedAt'] !== undefined ? stampFast_(pr[pc['snsCheckedAt']]) : '';
+  if (ck) { o.snsCheckedAt = ck; any = true; }
+  return any ? o : null;
+}
+// 接触履歴の行群 → 新しい順（contactDate 降順→createdAt 降順。getPerson_ と同じ並び）。label は付けない
+function syncHistories_(rows, hc) {
+  var S = function (r, k) { return hc[k] !== undefined && r[hc[k]] != null ? String(r[hc[k]]) : ''; };
+  var list = rows.map(function (r) {
+    var o = {}, v;
+    if ((v = hc['contactDate'] !== undefined ? syncDate_(r[hc['contactDate']]) : '')) o.contactDate = v;
+    if ((v = S(r, 'eventName'))) o.eventName = v;
+    if ((v = S(r, 'contactType'))) o.contactType = v;
+    if ((v = S(r, 'memo'))) o.memo = v;
+    if (hc['followUp'] !== undefined && isTrue_(r[hc['followUp']])) o.followUp = true;
+    if ((v = hc['followDate'] !== undefined ? syncDate_(r[hc['followDate']]) : '')) o.followDate = v;
+    if ((v = hc['createdAt'] !== undefined ? stampFast_(r[hc['createdAt']]) : '')) o.createdAt = v;
+    return o;
+  });
+  list.sort(function (a, b) {
+    var ad = a.contactDate || '', bd = b.contactDate || '';
+    if (ad !== bd) return ad < bd ? 1 : -1;
+    var ac = a.createdAt || '', bc = b.createdAt || '';
+    return ac < bc ? 1 : (ac > bc ? -1 : 0);
+  });
+  return list;
+}
+// 同期レコードの組み立て。since=null かつ ids 無し → 全件（削除済みは除外）。since=数値 → syncRev > since の行。ids → その id だけ。
+// 名刺DB は readAll_ で1回だけ読む。対象が無ければ人物管理・接触履歴は読まない。
+function buildSyncItems_(since, ids) {
+  var idSet = null;
+  if (ids) { idSet = {}; ids.forEach(function (x) { idSet[x] = true; }); }
+  var d = readAll_(), c = colIndex_(d.header);
+  var idCol = c['id'], revCol = c[REV_COL];
+  var diff = since !== null || !!idSet; // 差分・ids のときは削除済みの id も伝える
+  var targets = [], deletedIds = [], seen = {};
+  for (var i = 0; i < d.rows.length; i++) {
+    var r = d.rows[i];
+    var id = String(r[idCol] == null ? '' : r[idCol]);
+    if (!id) continue;
+    if (idSet) {
+      if (!idSet[id]) continue;
+      seen[id] = true;
+    } else if (since !== null) {
+      var rv = revCol !== undefined ? (Number(r[revCol]) || 0) : 0;
+      if (rv <= since) continue;
+    }
+    if (isDeletedRow_(r, c)) { if (diff) deletedIds.push(id); continue; }
+    targets.push(r);
+  }
+  var items = [];
+  if (targets.length) {
+    var pm = loadPersonMap_(), hm = loadHistoryMap_();
+    var S = function (r, name) { return c[name] !== undefined && r[c[name]] != null ? String(r[c[name]]) : ''; };
+    targets.forEach(function (r) {
+      var id = String(r[idCol]);
+      var card = {};
+      SYNC_CARD_FIELDS_.forEach(function (p) { var v = S(r, p[1]); if (v) card[p[0]] = v; });
+      var ex = c['名刺交換日'] !== undefined ? syncDate_(r[c['名刺交換日']]) : '';
+      if (ex) card.exchanged = ex;
+      var im = c['取込日'] !== undefined ? syncDate_(r[c['取込日']]) : '';
+      if (im) card.importedAt = im;
+      var o = { id: id, rev: revCol !== undefined ? (Number(r[revCol]) || 0) : 0, card: card };
+      var th = S(r, THUMB_COL).trim(); if (th) o.th = th;
+      var img = 0;
+      if (S(r, 'imageFrontId').trim() || S(r, 'imageFrontThumbId').trim()) img |= 1;
+      if (S(r, 'imageBackId').trim() || S(r, 'imageBackThumbId').trim()) img |= 2;
+      if (img) o.img = img;
+      var pr = pm.byId[id];
+      if (pr) {
+        var crm = syncCrm_(pr, pm.c); if (crm) o.crm = crm;
+        var sns = syncSns_(pr, pm.c); if (sns) o.sns = sns;
+      }
+      var hrows = hm.byId[id];
+      if (hrows && hrows.length) o.histories = syncHistories_(hrows, hm.c);
+      items.push(o);
+    });
+  }
+  var missingIds = idSet ? ids.filter(function (x) { return !seen[x]; }) : [];
+  return { items: items, deletedIds: deletedIds, missingIds: missingIds };
+}
+// action=sync  入力 { rev?, full?, ids? }。rev は端末が持つ最新 rev。
+//  変更なし: シートを一切読まない（rev プロパティの比較だけ） / 差分: syncRev > rev の行 / 全件: 初回・full・rev が範囲外
+//  ids 指定: その id のレコードだけ（rev は返さない。端末側の補完用）
+function sync_(body) {
+  var t0 = Date.now();
+  body = body || {};
+  // rev はシートを読む前に読む（読んだ後に書き込まれても、次回の差分で拾える）
+  var props = PropertiesService.getScriptProperties().getProperties();
+  var rev = parseInt(props[syncProp_(SYNC_REV_PROP)], 10) || 0;
+  var fullRev = parseInt(props[syncProp_(SYNC_FULL_PROP)], 10) || 0;
+  var out;
+  if (Array.isArray(body.ids)) {
+    var ids = idsFromBody_(body, SYNC_IDS_MAX);
+    var b = buildSyncItems_(null, ids);
+    out = { changed: true, partial: true, items: b.items, deletedIds: b.deletedIds, missingIds: b.missingIds, draftCount: countPendingDrafts_() };
+  } else {
+    var raw = body.rev;
+    var since = (raw === undefined || raw === null || String(raw).trim() === '') ? NaN : Number(raw);
+    var full = body.full === true || isNaN(since) || since < fullRev || since > rev;
+    if (!full && since === rev) {
+      out = { changed: false, rev: rev, draftCount: countPendingDrafts_() };
+    } else {
+      var b2 = buildSyncItems_(full ? null : since, null);
+      out = { changed: true, full: full, rev: rev, items: b2.items, deletedIds: b2.deletedIds, draftCount: countPendingDrafts_() };
+    }
+  }
+  Logger.log('sync: ' + (Date.now() - t0) + 'ms items=' + (out.items ? out.items.length : 0) + (out.changed ? '' : ' (変更なし)'));
+  return { ok: true, data: out };
 }
 
 /* ==================================================================
@@ -2170,6 +2589,7 @@ function bulkContactApply_(input) {
   try {
     setupSnsBulkColumns_();
     var t0 = Date.now();
+    var syncCols = ensureSyncCols_(getSheet_()); // 列追加で列数が変わるので resolveBulkTargets_ より前に
     var t = resolveBulkTargets_(input); // 名刺DB は readAll_ で1回だけ読む
     var c = t.c, sheet = t.sheet;
     var exCol = c['名刺交換日'] + 1;
@@ -2227,27 +2647,42 @@ function bulkContactApply_(input) {
     // 適用と同時に整理済みにする（既存の markOrganized と同じ人物管理の organized 更新を、対象IDにまとめて適用）
     var organizedCount = 0;
     if (input.markOrganized) {
+      // 人物管理への書き込みは対象件数によらず固定回数（organized 列・updatedAt 列を各1回 + 新規行を1回）
       var personD = readSheet_(PERSON_SHEET);
-      var pHeader = personD.header, pIdx = {};
-      personD.rows.forEach(function (r, i) { pIdx[String(r[personD.c['contactId']])] = i; });
-      var nextNew = personD.sheet.getLastRow() + 1;
+      var pHeader = personD.header, pc = personD.c, pIdx = {};
+      personD.rows.forEach(function (r, i) { pIdx[String(r[pc['contactId']])] = i; });
       var stamp = nowStamp_();
+      var nPerson = personD.rows.length;
+      var orgVals = personD.rows.map(function (r) { return [r[pc['organized']]]; });
+      var updVals = personD.rows.map(function (r) { return [r[pc['updatedAt']]]; });
+      var existingHit = false, newIds = [], newSeen = {};
       t.targets.forEach(function (x) {
         var id = String(x.r[c['id']]);
-        var rec = {}, rowNum;
-        if (pIdx.hasOwnProperty(id)) {
-          pHeader.forEach(function (h, i2) { rec[h] = personD.rows[pIdx[id]][i2]; });
-          rowNum = pIdx[id] + 2;
-        } else {
-          pHeader.forEach(function (h) { rec[h] = ''; });
-          rec.contactId = id; rec.createdAt = stamp;
-          rowNum = nextNew++;
-        }
-        rec.organized = true; rec.updatedAt = stamp;
-        writeSheetRow_(personD.sheet, pHeader, rowNum, rec, personDateFields_());
         organizedCount++;
+        if (pIdx.hasOwnProperty(id)) {
+          orgVals[pIdx[id]][0] = true; updVals[pIdx[id]][0] = stamp; existingHit = true;
+        } else if (!newSeen[id]) {
+          newSeen[id] = true; newIds.push(id);
+        }
       });
+      if (existingHit) {
+        personD.sheet.getRange(2, pc['organized'] + 1, nPerson, 1).setValues(orgVals);
+        personD.sheet.getRange(2, pc['updatedAt'] + 1, nPerson, 1).setNumberFormat('@').setValues(updVals);
+      }
+      if (newIds.length) {
+        var newRows = newIds.map(function (id) {
+          var rec = { contactId: id, organized: true, createdAt: stamp, updatedAt: stamp };
+          return pHeader.map(function (h) { return safeCell_(rec.hasOwnProperty(h) ? rec[h] : ''); });
+        });
+        var pStart = personD.sheet.getLastRow() + 1;
+        personDateFields_().forEach(function (f) {
+          var idx = pHeader.indexOf(f);
+          if (idx >= 0) personD.sheet.getRange(pStart, idx + 1, newRows.length, 1).setNumberFormat('@');
+        });
+        personD.sheet.getRange(pStart, 1, newRows.length, pHeader.length).setValues(newRows);
+      }
     }
+    touchRowNums_(sheet, syncCols, t.targets.map(function (x) { return x.row; }));
 
     invalidateBootstrapCache_();
     var label = formatContactLabel_(eventName, iso);
@@ -2391,6 +2826,8 @@ function snsSaveToSheet_(input) {
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
+    var g = cardGuard_(id);
+    if (g.error) return { ok: false, error: g.error };
     setupSnsBulkColumns_();
     var personD = readSheet_(PERSON_SHEET);
     var header = personD.header;
@@ -2408,6 +2845,7 @@ function snsSaveToSheet_(input) {
     record.updatedAt = now;
     var rowNum = rowIdx < 0 ? personD.sheet.getLastRow() + 1 : rowIdx + 2;
     writeSheetRow_(personD.sheet, header, rowNum, record, personDateFields_());
+    touchRows_(g.idx, [id]);
     invalidateBootstrapCache_();
     return { ok: true, data: { id: id, platform: platform, url: url, snsCheckedAt: now } };
   } finally {
@@ -2426,6 +2864,8 @@ function snsRemoveFromSheet_(input) {
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
+    var g = cardGuard_(id);
+    if (g.error) return { ok: false, error: g.error };
     setupSnsBulkColumns_();
     var personD = readSheet_(PERSON_SHEET);
     var header = personD.header;
@@ -2436,6 +2876,7 @@ function snsRemoveFromSheet_(input) {
     record[col] = '';
     record.updatedAt = now; // snsCheckedAtは残す
     writeSheetRow_(personD.sheet, header, rowIdx + 2, record, personDateFields_());
+    touchRows_(g.idx, [id]);
     invalidateBootstrapCache_();
     return { ok: true, data: { id: id, platform: platform } };
   } finally {
@@ -2461,6 +2902,7 @@ function deleteTestRows_(ids) {
       rows.sort(function (a, b) { return b - a; }).forEach(function (row) { sh.deleteRow(row); });
     } catch (e) { /* noop */ }
   });
+  forceFullSync_();
 }
 
 function test_bulk_() {
@@ -2819,6 +3261,7 @@ function idsFromBody_(body, max) {
 function setDeletedAt_(ids, value) {
   var sh = getSheet_();
   var col = ensureDeletedCol_(sh);
+  var syncCols = ensureSyncCols_(sh);
   var lastRow = sh.getLastRow();
   if (lastRow < 2) return { changed: 0, notFound: ids.length, skipped: 0 };
   var n = lastRow - 1;
@@ -2828,7 +3271,7 @@ function setDeletedAt_(ids, value) {
   var delRange = sh.getRange(2, col + 1, n, 1);
   var delVals = delRange.getValues();
   var want = {}; ids.forEach(function (x) { want[x] = true; });
-  var changed = 0, skipped = 0, found = {};
+  var changed = 0, skipped = 0, found = {}, changedRows = [];
   for (var i = 0; i < n; i++) {
     var id = String(idVals[i][0]);
     if (!want[id]) continue;
@@ -2837,8 +3280,12 @@ function setDeletedAt_(ids, value) {
     if (value === '' ? cur === '' : cur !== '') { skipped++; continue; } // 既に目的の状態
     delVals[i][0] = value;
     changed++;
+    changedRows.push(i + 2);
   }
-  if (changed) delRange.setValues(delVals);
+  if (changed) {
+    delRange.setValues(delVals);
+    touchRowNums_(sh, syncCols, changedRows); // 実際に変えた行だけ
+  }
   var notFound = ids.filter(function (x) { return !found[x]; }).length;
   return { changed: changed, notFound: notFound, skipped: skipped };
 }
@@ -2952,6 +3399,7 @@ function purgeCards_(body) {
         catch (e) { fileErrors++; Logger.log('purge: 画像のゴミ箱移動に失敗 ' + fid + ' ' + e); }
       });
     });
+    forceFullSync_(); // 行が消えるので全端末が全件を取り直す
     invalidateBootstrapCache_();
     return { ok: true, data: { purged: targets.length, historyRowsRemoved: histRemoved,
       personRowsRemoved: personRemoved, filesTrashed: filesTrashed, fileErrors: fileErrors } };
@@ -3290,6 +3738,7 @@ function setCardCells_(cardId, values) {
   lock.waitLock(20000);
   try {
     var sh = getSheet_();
+    ensureSyncCols_(sh);
     var header = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0], c = colIndex_(header);
     var n = sh.getLastRow() - 1;
     if (n < 1) return false;
@@ -3302,6 +3751,8 @@ function setCardCells_(cardId, values) {
       if (k === '名刺交換日') cell.setNumberFormat('@');
       cell.setValue(IMAGE_COLS.concat([THUMB_COL]).indexOf(k) >= 0 ? values[k] : safeCell_(values[k])); // fileId 列はシステム値
     });
+    touchRowNums_(sh, ensureSyncCols_(sh), [row]);
+    commitRev_();
     return true;
   } finally {
     lock.releaseLock();
@@ -3409,4 +3860,170 @@ function testFormulaSafe() {
   var res = { ok: allOk, textFormatExact: textExact, cells: cells };
   Logger.log('testFormulaSafe: ' + (allOk ? 'OK' : 'NG') + ' textFormatExact=' + textExact + ' ' + JSON.stringify(res));
   return res;
+}
+
+
+/* ==================================================================
+ *  ローカルファースト検証: GASエディタから手動実行（実データには触れない）
+ *  別のスプレッドシートを作り、合成データ（名刺DB 4,000行・人物管理 500・接触履歴 1,500）で
+ *  sync の速度・差分・opId・ガード・画像 lite を確認する。終わったらスプレッドシートはゴミ箱へ。
+ *  invalidateBootstrapCache_ が本番の bootstrap キャッシュ削除と LIST_VERSION 更新をするのは無害。
+ * ================================================================== */
+function testLocalFirst() {
+  var PFX = 'LFTEST_';
+  var result = {}, pass = false, ssId = '', opIds = [];
+  try {
+    var stamp = Utilities.formatDate(new Date(), 'JST', 'yyyyMMddHHmmss');
+    var tss = SpreadsheetApp.create('meishi_lftest_' + stamp);
+    ssId = tss.getId();
+    SS_CACHE_ = tss; SYNC_COLS_ = null; SYNC_PROP_PREFIX_ = PFX; SYNC_NEXT_ = 0; SYNC_DIRTY_ = false;
+
+    // ---- 合成データ ----
+    var N = 4000, NP = 500, NH = 1500;
+    var pad5 = function (i) { return 'M' + ('00000' + i).slice(-5); };
+    var today = Utilities.formatDate(new Date(), 'JST', 'yyyy-MM-dd');
+    var cHeader = HEADER.concat(['備考', BATCH_COL]).concat(IMAGE_COLS).concat([THUMB_COL, DELETED_COL]);
+    var cc = colIndex_(cHeader);
+    var csh = tss.insertSheet(SHEET_NAME);
+    csh.getRange(1, 1, 1, cHeader.length).setValues([cHeader]);
+    csh.setFrozenRows(1);
+    ['名刺交換日', '取込日', DELETED_COL].forEach(function (nm) { csh.getRange(2, cc[nm] + 1, N, 1).setNumberFormat('@'); });
+    var rows = [];
+    for (var i = 1; i <= N; i++) {
+      var r = cHeader.map(function () { return ''; });
+      r[cc['id']] = pad5(i); r[cc['会社名']] = '合成商事' + i; r[cc['部署名']] = '営業部'; r[cc['役職']] = '部長';
+      r[cc['役職レベル']] = '部長'; r[cc['氏名']] = 'テスト 太郎' + i; r[cc['姓']] = 'テスト'; r[cc['名']] = '太郎' + i;
+      r[cc['業種']] = 'IT・デジタル'; r[cc['メール']] = 'taro' + i + '@example.com'; r[cc['郵便番号']] = '0' + (1000000 + i);
+      r[cc['都道府県']] = '東京都'; r[cc['市区町村']] = '中央区'; r[cc['住所']] = '東京都中央区銀座' + i;
+      r[cc['会社TEL']] = '03-0000-' + ('0000' + i).slice(-4); r[cc['携帯']] = '090-0000-' + ('0000' + i).slice(-4);
+      r[cc['名刺交換日']] = '2026-0' + (1 + i % 9) + '-15'; r[cc['取込日']] = today;
+      r[cc['備考']] = i % 2 ? 'scan:x' + i + '.jpg / かな:テストタロウ' : ''; r[cc[BATCH_COL]] = 'lftest';
+      if (i % 3 === 0) { r[cc['imageFrontId']] = 'F' + i; r[cc['imageFrontThumbId']] = 'FT' + i; r[cc[THUMB_COL]] = 'T' + i; }
+      if (i % 6 === 0) r[cc['imageBackId']] = 'B' + i;
+      rows.push(r);
+    }
+    csh.getRange(2, 1, N, cHeader.length).setValues(rows);
+    var made = setupSnsBulkColumns_(); // 人物管理・接触履歴（日付列は '@' 書式で作られる）
+    var pRows = [];
+    for (var p = 1; p <= NP; p++) {
+      var prec = { contactId: pad5(p), organized: p % 3 === 0, importance: '高', relationship: '知人', tags: p % 4 === 0 ? '経営者,要フォロー' : '経営者',
+        memo: p === 10 ? 'orig' : '', nextActionDate: p % 6 === 0 ? today : '', createdAt: '2026-09-01 10:00:00', updatedAt: '2026-09-01 10:00:00' };
+      pRows.push(made.persons.map(function (h) { return prec.hasOwnProperty(h) ? prec[h] : ''; }));
+    }
+    tss.getSheetByName(PERSON_SHEET).getRange(2, 1, NP, made.persons.length).setValues(pRows);
+    var hRows = [];
+    for (var q = 1; q <= NH; q++) {
+      var hrec = { contactId: pad5(q), contactDate: '2026-0' + (1 + q % 9) + '-10', eventName: 'テストイベント' + (q % 7), contactType: '名刺交換',
+        followUp: q % 10 === 0, followDate: q % 10 === 0 ? today : '', createdAt: '2026-09-01 10:00:00' };
+      hRows.push(made.histories.map(function (h) { return hrec.hasOwnProperty(h) ? hrec[h] : ''; }));
+    }
+    tss.getSheetByName(HISTORY_SHEET).getRange(2, 1, NH, made.histories.length).setValues(hRows);
+
+    // ---- 全件 sync と「変更なし」sync ----
+    var t0 = Date.now();
+    var full = sync_({});
+    result.fullMs = Date.now() - t0;
+    result.fullCount = full.data.items.length;
+    result.fullBytes = JSON.stringify(full).length;
+    result.fullOk = full.data.full === true && result.fullCount === N;
+    var prevRev = full.data.rev;
+    result.noDiffMs = [];
+    var noDiffAll = true;
+    for (var k = 0; k < 3; k++) {
+      var t1 = Date.now();
+      var nd = sync_({ rev: prevRev });
+      result.noDiffMs.push(Date.now() - t1);
+      if (nd.data.changed !== false) noDiffAll = false;
+    }
+    result.noDiffOk = noDiffAll && Math.max.apply(null, result.noDiffMs) < 1000;
+
+    // ---- opId（同じ opId の再送で二重実行されない） ----
+    var runOp = function (o) { return runWithOpId_(o, function () { return route_(o); }); };
+    var memoOf = function (id) { var pd = readSheet_(PERSON_SHEET), ix = findRowByContactId_(pd, id); return ix < 0 ? null : String(pd.rows[ix][pd.c['memo']]); };
+    var histCount = function () { return readSheet_(HISTORY_SHEET).rows.length; };
+    var opA = 'lftest-' + stamp + '-a', opB = 'lftest-' + stamp + '-b', opC = 'lftest-' + stamp + '-c';
+    opIds.push(opA, opB, opC);
+    runOp({ action: 'savePerson', opId: opA, id: 'M00010', crm: { memo: 'A' } });
+    runOp({ action: 'savePerson', opId: opB, id: 'M00010', crm: { memo: 'B' } });
+    var rep = runOp({ action: 'savePerson', opId: opA, id: 'M00010', crm: { memo: 'A' } });
+    result.opOnce = memoOf('M00010') === 'B' && rep.replayed === true;
+    var h0 = histCount();
+    runOp({ action: 'addContact', opId: opC, id: 'M00011', contactDate: today, eventName: 'lftest-1' });
+    runOp({ action: 'addContact', opId: opC, id: 'M00011', contactDate: today, eventName: 'lftest-2' });
+    result.opContactOnce = histCount() - h0 === 1;
+
+    // ---- 差分 ----
+    var t2 = Date.now();
+    var d1 = sync_({ rev: prevRev });
+    result.diffMs = Date.now() - t2;
+    var diffIds = d1.data.items.map(function (x) { return x.id; }).sort().join(',');
+    result.diffOk = d1.data.changed === true && d1.data.full === false && diffIds === 'M00010,M00011' && d1.data.rev > prevRev;
+
+    // ---- 削除 → deletedIds ----
+    deleteCards_({ ids: ['M00020'] });
+    var d2 = sync_({ rev: d1.data.rev });
+    result.deleteOk = d2.data.changed === true && d2.data.deletedIds.indexOf('M00020') >= 0 &&
+      d2.data.items.every(function (x) { return x.id !== 'M00020'; });
+
+    // ---- 削除済み・存在しない id への書き込みは拒否 ----
+    var g1 = savePersonToSheet_({ id: 'M00020', crm: { memo: 'x' } });
+    var g2 = savePersonToSheet_({ id: 'M99999', crm: { memo: 'x' } });
+    result.guardOk = g1.error === 'deleted' && g2.error === 'not_found' && memoOf('M00020') !== 'x';
+
+    // ---- 軽量画像（Charts で合成した 1600x1000 を Drive に置いて liteImageBlob_ を試す） ----
+    var made2 = [];
+    try {
+      if (typeof Charts === 'undefined') throw new Error('Charts が使えません');
+      var tb = Charts.newDataTable().addColumn(Charts.ColumnType.STRING, 'x');
+      var ns = 6;
+      for (var sI = 0; sI < ns; sI++) tb.addColumn(Charts.ColumnType.NUMBER, 's' + sI);
+      for (var xI = 0; xI < 150; xI++) {
+        var drow = ['x' + xI];
+        for (var sJ = 0; sJ < ns; sJ++) drow.push(Math.floor(Math.random() * 100));
+        tb.addRow(drow);
+      }
+      var chart = Charts.newColumnChart().setDataTable(tb.build()).setDimensions(1600, 1000).setStacked().build();
+      var blob = chart.getAs('image/png');
+      try { blob = blob.getAs('image/jpeg'); } catch (e1) { /* png のまま */ }
+      blob.setName('lftest_lite_' + stamp);
+      var file = DriveApp.createFile(blob);
+      made2.push(file);
+      result.liteOrigBytes = file.getBlob().getBytes().length;
+      var lb = null;
+      for (var tr = 0; tr < 10 && !lb; tr++) {
+        lb = liteImageBlob_(file.getId());
+        if (!lb) Utilities.sleep(2000);
+      }
+      if (lb) {
+        result.liteBytes = lb.getBytes().length;
+        result.liteRatio = result.liteBytes / result.liteOrigBytes;
+        result.liteOk = result.liteRatio <= 1 / 3;
+      } else {
+        result.liteOk = false; result.liteNull = true;
+      }
+    } catch (e2) {
+      result.liteSkipped = String(e2 && e2.message ? e2.message : e2);
+    } finally {
+      made2.forEach(function (f) { try { f.setTrashed(true); } catch (e3) { /* noop */ } });
+    }
+
+    pass = !!(result.fullOk && result.noDiffOk && result.opOnce && result.opContactOnce && result.diffOk && result.deleteOk && result.guardOk &&
+      (result.liteSkipped !== undefined || result.liteOk === true));
+  } catch (err) {
+    result.error = String(err && err.stack ? err.stack : err);
+    pass = false;
+  } finally {
+    try { if (ssId) DriveApp.getFileById(ssId).setTrashed(true); } catch (e4) { Logger.log('testLocalFirst: テスト用スプレッドシートの削除に失敗 ' + e4); }
+    try {
+      var sp = PropertiesService.getScriptProperties();
+      Object.keys(sp.getProperties()).forEach(function (key) { if (key.indexOf(PFX) === 0) sp.deleteProperty(key); });
+    } catch (e5) { Logger.log('testLocalFirst: プロパティの削除に失敗 ' + e5); }
+    try { var cch = CacheService.getScriptCache(); opIds.forEach(function (id) { cch.remove('op:' + id); }); } catch (e6) { /* noop */ }
+    SS_CACHE_ = null; SYNC_COLS_ = null; SYNC_PROP_PREFIX_ = ''; SYNC_NEXT_ = 0; SYNC_DIRTY_ = false;
+  }
+  result.pass = pass;
+  var msg = 'testLocalFirst: ' + (pass ? 'PASS' : 'FAIL') + ' ' + JSON.stringify(result);
+  Logger.log(msg);
+  console.log(msg);
+  return result;
 }

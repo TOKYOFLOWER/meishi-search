@@ -14,6 +14,8 @@ const Utilities = {
 };
 const logs = []; const Logger = { log: (x) => logs.push(String(x)) };
 const LockService = { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) };
+const props = {};
+const PropertiesService = { getScriptProperties: () => ({ getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = String(v); }, getProperties: () => Object.assign({}, props), deleteProperty: (k) => { delete props[k]; } }) };
 const cacheStore = {};
 const CacheService = { getScriptCache: () => ({
   get: (k) => (k in cacheStore ? cacheStore[k] : null),
@@ -32,7 +34,10 @@ function makeSheet(name) {
   s.getMaxRows = () => Math.max(s.data.length, 1000); s.getFrozenRows = () => s.frozen; s.setFrozenRows = (n) => { s.frozen = n; };
   s.getDataRange = () => range(1, 1, Math.max(s.data.length, 1), s.getLastColumn() || 1);
   s.getRange = (r, c, nr, nc) => range(r, c, nr === undefined ? 1 : nr, nc === undefined ? 1 : nc);
-  s.deleteRow = (r) => { s.data.splice(r - 1, 1); }; return s;
+  s.deleteRow = (r) => { s.data.splice(r - 1, 1); };
+  s.getName = () => s.name; s.getRangeList = () => ({ setNumberFormat() { return this; } });
+  s.copyTo = () => { const cp = makeSheet('copy'); cp.data = s.data.map((r) => r.slice()); cp.setName = (n) => { cp.name = n; sheets[n] = cp; return cp; }; return cp; };
+  return s;
 }
 const sheets = {}; const ss = { getSheetByName: (n) => sheets[n] || null, insertSheet: (n) => (sheets[n] = makeSheet(n)) };
 const SpreadsheetApp = { openById: () => { stat.openById++; return ss; } };
@@ -57,7 +62,7 @@ hm.data.push(['contactId','contactDate','eventName','contactType','memo','follow
 const evs = ['守成 青山デイライト','守成 青山夜会','守成 二部会','異業種交流会'];
 for (let i = 1; i <= 1500; i++) { const id = 'M' + ('00000' + (2500 + i)).slice(-5); hm.data.push([id, daysAgo(i % 90), evs[i % 4], '名刺交換', '', i % 10 === 0, i % 10 === 0 ? daysAgo(2) : '', '2026-09-01 10:00:00']); }
 const tail = '\nreturn { computeStats_, getNewCards_, getTags_, getEventNames_, getFilters, savePersonToSheet_, bootstrap_: (typeof bootstrap_ === "function") ? bootstrap_ : null };';
-const g = new Function('SpreadsheetApp','Utilities','Logger','LockService','CacheService', src + tail)(SpreadsheetApp, Utilities, Logger, LockService, CacheService);
+const g = new Function('SpreadsheetApp','Utilities','Logger','LockService','CacheService','PropertiesService', src + tail)(SpreadsheetApp, Utilities, Logger, LockService, CacheService, PropertiesService);
 function measure(label, fn) { stat.getValues = 0; stat.cells = 0; stat.openById = 0; const t0 = process.hrtime.bigint(); const r = fn(); const ms = Number(process.hrtime.bigint() - t0) / 1e6; console.log(label.padEnd(30), 'getValues', String(stat.getValues).padStart(2), 'cells', String(stat.cells).padStart(7), 'openById', String(stat.openById).padStart(2), 'ms', ms.toFixed(1)); return r; }
 const results = {};
 results.stats = measure('stats', () => g.computeStats_());
