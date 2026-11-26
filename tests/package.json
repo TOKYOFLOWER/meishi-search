@@ -1,0 +1,8 @@
+{
+  "name": "meishi-search-tests",
+  "private": true,
+  "description": "meishi-search のテスト用（E2E は インストール済みの Chrome を playwright-core で操作する。ブラウザのダウンロードはしない）",
+  "devDependencies": {
+    "playwright-core": "^1.48.0"
+  }
+}

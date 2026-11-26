@@ -5,6 +5,8 @@ const pad = (n) => (n < 10 ? '0' + n : '' + n);
 const Utilities = { formatDate(d, tz, fmt) { return fmt.replace('yyyy', d.getFullYear()).replace('MM', pad(d.getMonth() + 1)).replace('dd', pad(d.getDate())).replace('HH', pad(d.getHours())).replace('mm', pad(d.getMinutes())).replace('ss', pad(d.getSeconds())); }, sleep() {} };
 const Logger = { log() {} };
 const LockService = { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) };
+const props = {};
+const PropertiesService = { getScriptProperties: () => ({ getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = String(v); }, getProperties: () => Object.assign({}, props), deleteProperty: (k) => { delete props[k]; } }) };
 let setValuesCalls = 0;
 function makeSheet(name) {
   const s = { name, data: [], frozen: 0 };
@@ -16,14 +18,20 @@ function makeSheet(name) {
   s.getMaxRows = () => 1000; s.getFrozenRows = () => s.frozen; s.setFrozenRows = (n) => { s.frozen = n; };
   s.getDataRange = () => range(1, 1, Math.max(s.data.length, 1), s.getLastColumn() || 1);
   s.getRange = (r, c, nr, nc) => range(r, c, nr === undefined ? 1 : nr, nc === undefined ? 1 : nc);
-  s.deleteRow = (r) => { s.data.splice(r - 1, 1); }; return s;
+  s.deleteRow = (r) => { s.data.splice(r - 1, 1); };
+  s.maxCols = null; s.insertCalls = [];
+  s.getMaxColumns = () => (s.maxCols != null ? s.maxCols : Math.max(26, s.getLastColumn()));
+  s.insertColumnsAfter = (n, k) => { s.insertCalls.push([n, k]); s.maxCols = n + k; };
+  s.getName = () => s.name; s.getRangeList = () => ({ setNumberFormat() { return this; } });
+  s.copyTo = () => { const cp = makeSheet('copy'); cp.data = s.data.map((r) => r.slice()); cp.setName = (n) => { cp.name = n; sheets[n] = cp; return cp; }; return cp; };
+  return s;
 }
 const sheets = {}; const ss = { getSheetByName: (n) => sheets[n] || null, insertSheet: (n) => (sheets[n] = makeSheet(n)) };
 const HEADER = ['id','会社名','部署名','役職','役職レベル','氏名','姓','名','業種','メール','郵便番号','都道府県','市区町村','住所','会社TEL','携帯','Fax','URL','名刺交換日','取込日','備考','importBatchId'];
 const db = (sheets['名刺DB'] = makeSheet('名刺DB')); db.data.push(HEADER.slice());
 for (let i = 1; i <= 5; i++) { const r = HEADER.map(() => ''); r[0] = 'M0000' + i; r[1] = '会社' + i; r[5] = '氏名' + i; r[19] = '2026-09-09'; db.data.push(r); }
 db.data[1][18] = '2020-01-01'; // M00001 は交換日あり
-const g = new Function('SpreadsheetApp','Utilities','Logger','LockService', src + '\nreturn { bulkContactApply_ };')({ openById: () => ss }, Utilities, Logger, LockService);
+const g = new Function('SpreadsheetApp','Utilities','Logger','LockService','PropertiesService', src + '\nreturn { bulkContactApply_ };')({ openById: () => ss }, Utilities, Logger, LockService, PropertiesService);
 setValuesCalls = 0;
 const r = g.bulkContactApply_({ scope: 'ids', ids: ['M00001','M00002','M00004','M00005'], date: '2026/09/08', eventName: 'ラン検証', overwrite: false });
 const ex = db.data.slice(1).map((row) => row[0] + '=' + JSON.stringify(row[18]));

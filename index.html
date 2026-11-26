@@ -40,6 +40,11 @@
   .htitle b{font-size:17px;} .total{font-size:12px; opacity:.75;}
   .logout{background:transparent; border:1px solid rgba(255,255,255,.4); color:#fff;
           font-size:12px; padding:6px 10px; border-radius:8px;}
+  .syncpill{margin-right:6px;} .syncpill[hidden]{display:none;} .syncpill.err{background:#b5552f; border-color:#b5552f;}
+  .obrow{padding:8px 0; border-bottom:1px solid var(--line);} .obrow.failed .obstate{color:#b5552f;} .obstate{font-size:12px; color:var(--muted);}
+  .obbtns{display:flex; gap:8px; margin-top:6px;}
+  .perftbl{width:100%; border-collapse:collapse; font-size:13px; background:#fff;} .perftbl td{padding:7px 16px; border-bottom:1px solid var(--line);} .perftbl td:last-child{text-align:right; font-variant-numeric:tabular-nums;}
+  .perfbtns{display:flex; gap:10px; padding:12px 16px;}
   .panel{padding:12px 16px; background:#fff; border-bottom:1px solid var(--line);}
   .kw{width:100%; padding:12px 14px; font-size:16px; border:1px solid var(--line);
       border-radius:12px; background:var(--paper); outline:none;}
@@ -504,7 +509,7 @@
       <button class="backbtn" id="backBtn" hidden aria-label="戻る">←</button>
       <b id="headerTitle">名刺検索</b><span class="total" id="total"></span>
     </div>
-    <div class="hbtns"><button class="logout" id="settingsBtn">設定</button><button class="logout" id="logout">ログアウト</button></div>
+    <div class="hbtns"><button type="button" class="logout syncpill" id="syncPill" hidden></button><button class="logout" id="settingsBtn">設定</button><button class="logout" id="logout">ログアウト</button></div>
   </header>
 
   <!-- ホーム（検索） -->
@@ -687,6 +692,13 @@
 
   <!-- 設定 -->
   <section data-view="settings" id="view-settings" hidden>
+    <div class="heading">速度計測</div>
+    <div class="trashnote">この端末での動作の数値です（個人情報は含みません）。</div>
+    <table class="perftbl" id="perfBox"></table>
+    <div class="perfbtns">
+      <button type="button" id="perfSyncBtn">今すぐ同期</button>
+      <button type="button" id="perfFullBtn">全件を取り直す</button>
+    </div>
     <div class="heading">ゴミ箱</div>
     <div class="trashnote">削除した名刺はここから復元できます。「完全削除」するとスプレッドシートの名刺・人物・接触履歴の行が消えます（名刺画像は Drive のゴミ箱に移り、30日間は Drive から復元できます）。</div>
     <div class="trashhint" id="trashHint"></div>
@@ -713,6 +725,7 @@
 <div id="busyOverlay" hidden><div class="busyspin"></div><div class="busymsg" id="busyMsg"></div></div>
 <datalist id="eventNamesList"></datalist>
 
+<script src="lf-core.js"></script>
 <script>
   // ▼▼ あなたのGAS Web App URL（/exec） ▼▼
   var GAS_URL = 'https://script.google.com/macros/s/AKfycbypcs3Kz4DYFcQtLwRxY4bSPM0ZO_6bjpNwCC1cEPWs8hNer1qWKtRVxTWB9j3aQOHz-g/exec';
@@ -734,25 +747,20 @@
   var QUICK_TAGS = ['守成クラブ','経営者','要フォロー','花需要','法人ギフト','EC','IT','AI','業務効率化','販売代理店候補','協業候補','紹介者'];
   // タグ候補（tags action: 初期12件＋人物管理 tags の DISTINCT）。取得失敗時は QUICK_TAGS のみ
   var TAG_CANDIDATES = QUICK_TAGS.slice();
-  // tags.items から TAG_CANDIDATES を組み立てる共通ロジック（bootstrap / 個別tags両方から呼ぶ）
+  // tags.items から TAG_CANDIDATES を組み立てる共通ロジック（端末内データの集計から呼ぶ）
   function mergeTagCandidates(items){
     if(!items) return;
     var names = items.map(function(x){ return x.name; });
     TAG_CANDIDATES = QUICK_TAGS.concat(names.filter(function(n){ return QUICK_TAGS.indexOf(n)===-1; }));
   }
-  function loadTagCandidates(){
-    return api('tags').then(function(r){
-      if(r && r.ok && r.data && r.data.items){ mergeTagCandidates(r.data.items); }
-    }).catch(function(){});
-  }
+  // 端末内データから導出し直す（集計・タグ候補・イベント名・詳細検索の選択肢）。通信しない
+  function loadTagCandidates(){ if(typeof lfRefreshDerived_==='function') lfRefreshDerived_(); }
   var CONTACT_TYPES = ['名刺交換','面談','電話','メール','紹介','その他'];
   var PLATFORM_ORDER = ['facebook','instagram','linkedin','x','youtube','other'];
   var PLATFORM_LABELS = { facebook:'Facebook', instagram:'Instagram', linkedin:'LinkedIn', x:'X', youtube:'YouTube', other:'その他' };
 
   var EVENT_NAMES = [];
   var newState = { days:7, onlyUnorganized:true, items:[] };
-  var BOOT_NEWCARDS = null; // bootstrap で取得した newCards のシード（条件が一致する初回のみ使用）
-  var STATS_FRESH = false; // bootstrap 直後は stats 取得済みなので、ホーム初回描画の loadStats を1回だけ抑制
   var reviewState = { list:[], index:0 };
   var CURRENT_PERSON_ID = null;
   var CURRENT_PERSON_INFO = null; // {name, company} 削除確認モーダル用
@@ -772,9 +780,11 @@
   function clearToken(){ try { localStorage.removeItem('msToken'); } catch(e){} }
 
   function doLogout(){
+    if(typeof LF_WIPING !== 'undefined' && LF_WIPING) return; // 失効による全消去の最中
     var token = getToken();
     clearToken(); clearCreds(); clearImageCache();
-    var finish = function(){ idbClearAll().catch(function(){}).then(function(){ location.reload(); }); };
+    // 端末内データ(meishi2 の cards / meta)も消す。未送信の outbox は消さない
+    var finish = function(){ Promise.all([idbClearAll().catch(function(){}), lf2ClearData_().catch(function(){})]).then(function(){ location.reload(); }); };
     if(token && !MOCK){
       api('logout', { token:token }, { silent:true }).catch(function(){}).then(finish);
     } else { finish(); }
@@ -857,6 +867,7 @@
       } else {
         body = Object.assign({ action:action }, extra||{});
       }
+      body.cv = 2; // クライアントのプロトコル版（2 以上なら失効トークンに REVOKED が返る）
       // opts.timeoutMs 指定時のみ、その時間で通信を打ち切る（撮影キューの送信用。未指定の既存呼び出しは従来どおり）
       var ctrl = (opts && opts.timeoutMs && typeof AbortController !== 'undefined') ? new AbortController() : null;
       var tmr = ctrl ? setTimeout(function(){ ctrl.abort(); }, opts.timeoutMs) : null;
@@ -871,6 +882,7 @@
         json = await res.json();
       } finally { if(tmr){ clearTimeout(tmr); } }
       // token失効時は既存の 'auth' ハンドリング(各呼び出し元のdoLogout)に相乗りさせる
+      if(json && json.error === 'REVOKED'){ lfWipeAll_(); json.error = 'auth'; return json; } // 失効: 端末内データを全消去してログイン画面へ
       if(json && json.error === 'AUTH'){ clearToken(); json.error = 'auth'; }
       return json;
     } finally {
@@ -905,16 +917,37 @@
 
   // ==================== 名刺画像（サムネ／拡大） ====================
   // キー: "id|side|size" → {image,mime,hasFront,hasBack}
-  var IMAGE_CACHE = {};
+  // 軽量版(lite)・原寸(full)は最大10枚、サムネは最大30枚までメモリ上に保持し、超えたら古いものから捨てる。端末には保存しない。
+  function lruMake_(max){ return { max:max, keys:[], map:{} }; }
+  function lruGet_(l, k){
+    if(!Object.prototype.hasOwnProperty.call(l.map, k)) return null;
+    l.keys.splice(l.keys.indexOf(k), 1); l.keys.push(k);
+    return l.map[k];
+  }
+  function lruPeek_(l, k){ return Object.prototype.hasOwnProperty.call(l.map, k) ? l.map[k] : null; }
+  function lruPut_(l, k, v){
+    var i = l.keys.indexOf(k); if(i >= 0) l.keys.splice(i, 1);
+    l.map[k] = v; l.keys.push(k);
+    while(l.keys.length > l.max){ delete l.map[l.keys.shift()]; }
+  }
+  var IMG_LRU = lruMake_(10), THUMB_LRU = lruMake_(30);
   var IMAGE_FETCHES = {}; // 取得中Promiseの共有（二重取得防止）
-  function clearImageCache(){ IMAGE_CACHE = {}; IMAGE_FETCHES = {}; }
+  function clearImageCache(){ IMG_LRU = lruMake_(10); THUMB_LRU = lruMake_(30); IMAGE_FETCHES = {}; }
+  // size: 'thumb'(320px程度) / 'lite'(長辺900px) / 'full'(原寸)。オーバーレイは出さない
   function fetchCardImage(id, side, size){
-    var key = id+'|'+side+'|'+size;
-    if(IMAGE_CACHE[key]) return Promise.resolve(IMAGE_CACHE[key]);
+    var key = id+'|'+side+'|'+size, lru = size === 'thumb' ? THUMB_LRU : IMG_LRU;
+    var hit = lruGet_(lru, key);
+    if(hit) return Promise.resolve(hit);
     if(IMAGE_FETCHES[key]) return IMAGE_FETCHES[key];
+    if(!MOCK && navigator.onLine === false) return Promise.reject(new Error('offline'));
+    var t0 = performance.now();
     var p = api('cardImage', { contactId:id, side:side, size:size }, { silent:true }).then(function(r){
       delete IMAGE_FETCHES[key];
-      if(r && r.ok){ IMAGE_CACHE[key] = r.data; return r.data; }
+      if(r && r.ok){
+        lruPut_(lru, key, r.data);
+        PERF.image = { ms: Math.round(performance.now() - t0), size:size, kb: Math.round(String(r.data.image || '').length * 0.75 / 1024), at: Date.now() };
+        return r.data;
+      }
       if(r && r.error==='auth'){ doLogout(); }
       throw new Error('cardImage_failed');
     }, function(err){
@@ -948,55 +981,87 @@
     if(img.complete && img.naturalWidth){ apply(); } else { img.addEventListener('load', apply); }
   }
 
-  // 人物詳細/整理モード共用の名刺画像サムネ部品。
-  // 画像が無い人物（Eight時代）は container を空にし、枠自体を出さない（CSSの :empty で非表示）。
+  // 人物詳細/整理モード共用の名刺画像部品。文字情報は端末内データで描画済みで、画像はその後に出す。
+  //  表が無い(rec.img&1 が 0)人物は枠を出さず通信もしない。
+  //  ①サムネ（旧DBの thumbs にあればそれを即表示。無ければ cardImage thumb）→ ②表の lite に差し替え → ③裏があれば裏の lite を先読み（表示は「裏」チップを押したとき）
+  //  オフラインでは①の手元のサムネだけを表示し、通信はしない（エラー表示もしない）。原寸(full)は拡大したときだけ。
   function renderCardImageBox(container, id){
     if(!container) return;
     container.setAttribute('data-cardimg-id', id);
+    container._cs = null;
+    var rec = LF.recs[id];
+    if(!rec || !(rec.img & 1)){ container.innerHTML = ''; return; }
+    var hasBack = !!(rec.img & 2);
+    var online = MOCK || navigator.onLine !== false;
     container.innerHTML = '<div class="cardimg-placeholder">名刺画像</div>';
     function stillCurrent(){ return container.getAttribute('data-cardimg-id') === id; }
-    fetchCardImage(id, 'front', 'thumb').then(function(front){
-      if(!stillCurrent()) return;
-      if(!front || !front.image || !front.hasFront){ container.innerHTML=''; return; }
-      paintCardImageBox(container, id, front);
-    }).catch(function(){
-      if(stillCurrent()) container.innerHTML='';
+    var thumbP = (rec.th ? idbGet('thumbs', rec.th).catch(function(){ return null; }) : Promise.resolve(null)).then(function(b64){
+      if(b64){ return { image:b64, mime:'image/jpeg', hasFront:true, hasBack:hasBack }; }
+      if(!online) return null;
+      return fetchCardImage(id, 'front', 'thumb').catch(function(){ return null; });
+    });
+    thumbP.then(function(t){
+      if(!stillCurrent()) return null;
+      if(t && t.image){ paintCardImageBox(container, id, t); } else if(!online){ container.innerHTML = ''; }
+      if(!online) return null;
+      return fetchCardImage(id, 'front', 'lite').then(function(lite){
+        if(!stillCurrent()) return null;
+        if(lite && lite.image){ lite.hasBack = hasBack; paintCardImageBox(container, id, lite); }
+        else if(!(t && t.image)){ container.innerHTML = ''; }
+        return lite;
+      }, function(){
+        if(stillCurrent() && !(t && t.image)) container.innerHTML = '';
+        return null;
+      });
+    }).then(function(){
+      if(!stillCurrent() || !online || !hasBack) return;
+      fetchCardImage(id, 'back', 'lite').then(function(d){
+        if(stillCurrent() && container._cs && d && d.image){ container._cs.back = d; if(container._cs.side === 'back') paintCardImageBox(container, id, null); }
+      }).catch(function(){});
     });
   }
+  // 表示状態は container._cs = {id, side, front, back}。frontData を渡すと表の画像を差し替える（裏を見ている間は再描画しない）
   function paintCardImageBox(container, id, frontData){
-    var side = 'front';
-    var hasBack = !!frontData.hasBack;
-    function render(data){
+    var st = (container._cs && container._cs.id === id) ? container._cs : (container._cs = { id:id, side:'front', front:null, back:null });
+    if(frontData) st.front = frontData;
+    var hasBack = !!(st.front && st.front.hasBack);
+    function render(){
       if(container.getAttribute('data-cardimg-id') !== id) return;
-      var mime = data.mime || 'image/jpeg';
-      var sideLabel = side==='front' ? '表' : '裏';
-      var html = '<div class="cardimg-frame"><img class="cardimg-thumb" src="data:'+esc(mime)+';base64,'+data.image+'" alt="名刺画像（'+sideLabel+'）"></div>';
+      var data = st.side === 'front' ? st.front : st.back;
+      var sideLabel = st.side==='front' ? '表' : '裏';
+      var html;
+      if(data && data.image){
+        var mime = data.mime || 'image/jpeg';
+        html = '<div class="cardimg-frame"><img class="cardimg-thumb" src="data:'+esc(mime)+';base64,'+data.image+'" alt="名刺画像（'+sideLabel+'）"></div>';
+      } else {
+        html = '<div class="cardimg-placeholder">読み込み中…</div>';
+      }
       if(hasBack){
         html += '<div class="cardimg-sides">'
-          + '<div class="chip'+(side==='front'?' on':'')+'" data-side="front">表</div>'
-          + '<div class="chip'+(side==='back'?' on':'')+'" data-side="back">裏</div>'
+          + '<div class="chip'+(st.side==='front'?' on':'')+'" data-side="front">表</div>'
+          + '<div class="chip'+(st.side==='back'?' on':'')+'" data-side="back">裏</div>'
           + '</div>';
       }
       container.innerHTML = html;
-      cardFitImg(container.querySelector('.cardimg-thumb'));
-      container.querySelector('.cardimg-thumb').onclick = function(){ openCardImageModal(id, side); };
+      var img = container.querySelector('.cardimg-thumb');
+      if(img){ cardFitImg(img); img.onclick = function(){ openCardImageModal(id, st.side); }; }
       if(hasBack){
         Array.prototype.forEach.call(container.querySelectorAll('.cardimg-sides .chip'), function(chip){
           chip.onclick = function(){
-            var s = chip.getAttribute('data-side');
-            if(s===side) return;
-            side = s;
-            switchSide();
+            var s2 = chip.getAttribute('data-side');
+            if(s2 === st.side) return;
+            st.side = s2;
+            render();
+            if(s2 === 'back' && !st.back){ // 先読みが未完了なら、押した時点で取得
+              fetchCardImage(id, 'back', 'lite').then(function(d){
+                if(d && d.image){ st.back = d; if(st.side === 'back') render(); }
+              }).catch(function(){});
+            }
           };
         });
       }
     }
-    function switchSide(){
-      fetchCardImage(id, side, 'thumb').then(function(data){
-        if(data && data.image) render(data);
-      });
-    }
-    render(frontData);
+    render();
   }
 
   // 拡大モーダル（#modalRoot に描画。黒背景・中央表示・ピンチ拡大＋パン・ダブルタップで1x/2x・Esc/背景タップで閉じる）
@@ -1018,13 +1083,25 @@
     bg.addEventListener('click', function(e){ if(e.target===bg || e.target===stage){ close(); } });
 
     function loadSide(s){
-      stage.innerHTML = '<div class="imgviewloading">読み込み中…</div>';
-      fetchCardImage(id, s, 'full').then(function(data){
-        if(!data || !data.image){ stage.innerHTML='<div class="imgviewloading">画像を取得できませんでした</div>'; return; }
+      var lite = lruPeek_(IMG_LRU, id+'|'+s+'|lite'); // 手元の軽量版があれば先に出す
+      if(lite && lite.image){
+        stage.innerHTML = '<img id="imgViewImg" src="data:'+esc(lite.mime||'image/jpeg')+';base64,'+lite.image+'" alt="名刺画像">';
+        bindPinchZoom(document.getElementById('imgViewImg'));
+      } else {
+        stage.innerHTML = '<div class="imgviewloading">読み込み中…</div>';
+      }
+      fetchCardImage(id, s, 'full').then(function(data){ // 原寸は拡大したときだけ取得する
+        if(root.querySelector('#imgViewBg') !== bg) return;
+        if(!data || !data.image){ if(!lite) stage.innerHTML='<div class="imgviewloading">画像を取得できませんでした</div>'; return; }
+        var cur = document.getElementById('imgViewImg');
+        if(cur){
+          if(!cur._touched) cur.src = 'data:'+(data.mime||'image/jpeg')+';base64,'+data.image; // 拡大・移動の操作を始めていたら差し替えない
+          return;
+        }
         stage.innerHTML = '<img id="imgViewImg" src="data:'+esc(data.mime||'image/jpeg')+';base64,'+data.image+'" alt="名刺画像">';
         bindPinchZoom(document.getElementById('imgViewImg'));
       }).catch(function(){
-        stage.innerHTML = '<div class="imgviewloading">画像を取得できませんでした</div>';
+        if(!lite) stage.innerHTML = '<div class="imgviewloading">画像を取得できませんでした</div>';
       });
     }
     loadSide(initialSide || 'front');
@@ -1044,7 +1121,7 @@
     function reset(){ scale=1; panX=0; panY=0; apply(); }
     function toggleZoom(){ scale = scale>1 ? 1 : 2; panX=0; panY=0; apply(); }
     img.addEventListener('touchstart', function(e){
-      moved=false;
+      img._touched = true; moved=false;
       if(e.touches.length===2){
         e.preventDefault();
         startDist = dist(e.touches[0], e.touches[1]);
@@ -1080,7 +1157,7 @@
       if(scale<=1){ panX=0; panY=0; apply(); }
     }, {passive:false});
     // デスクトップ（マウス操作）でのダブルタップ相当
-    img.addEventListener('dblclick', function(){ toggleZoom(); });
+    img.addEventListener('dblclick', function(){ img._touched = true; toggleZoom(); });
     apply();
   }
 
@@ -1123,7 +1200,7 @@
 
   // 自動ログイン: msToken(localStorage、端末に永続)があれば、
   // GAS呼び出しを待たずに即アプリを開く(一覧はIndexedDBキャッシュがあれば即描画)。
-  // 認証が実際には無効だった場合は、後続の各GAS呼び出し(listDelta/bootstrap等)がAUTHエラーを
+  // 認証が実際には無効だった場合は、後続の各GAS呼び出し(sync等)がAUTHエラーを
   // 返した時点でdoLogout()によりログイン画面へ戻す。
   // DOMContentLoadedまで遅延: enterApp()はinitEightList()等、末尾のscriptブロックで定義される
   // 関数を呼ぶため、このscriptブロックの同期実行中(＝まだ後続scriptが読み込まれる前)に直接
@@ -1138,40 +1215,22 @@
     }
   }
 
-  // 一覧描画は待たずにアプリを表示し、上部カード・タグ・イベント名・詳細検索フィルタ(bootstrap)は
-  // loadBootData()で非同期に取得する。
+  // 端末内データ(IndexedDB meishi2)で一覧・集計・詳細検索の選択肢を即描画し、裏で sync(差分) する。
+  // 初回(端末内データなし)だけ全件を取得する。起動時に bootstrap は呼ばない。
   function enterApp(){
     EL('login').style.display='none';
     EL('app').style.display='block';
     EL('list').onclick = handleListClick;
-    initEightList(); // Eight風一覧(キャッシュ即表示→listDelta)。bootstrapを待たない
-    STATS_FRESH = true; // 直後のroute()のホーム初回描画でloadStats()が二重に走らないよう抑制(loadBootDataが本来の値を反映)
+    initEightList(); // 端末内データで描画→裏で sync。初回だけ全件取得
     // hashが未設定ならhashchange経由でroute()が呼ばれる。既にhashがある場合のみここで明示的に呼ぶ
-    // （両方で呼ぶとroute()が二重実行され、loadStats等が二重に走ってしまうため）
+    // （両方で呼ぶとroute()が二重実行されてしまうため）
     if(!location.hash){ location.hash = '#home'; } else { route(); }
-    loadBootData();
     if(typeof scanInit==='function'){ scanInit(); }
   }
 
-  // bootstrap(上部3カード・タグ候補・イベント名・詳細検索フィルタ)を一覧描画後に非同期取得。
-  // 失敗しても一覧・検索・詳細画面は使えるので、認証エラー以外は握りつぶす。
-  async function loadBootData(){
-    try {
-      var r = await api('bootstrap', { days:newState.days, onlyUnorganized:newState.onlyUnorganized }, { silent:true });
-      if(r && r.ok && r.data){
-        var boot = r.data;
-        initFilters(boot.filters);
-        EVENT_NAMES = (boot.eventNames && boot.eventNames.items) || [];
-        renderEventDatalist(); renderEvChips();
-        mergeTagCandidates(boot.tags && boot.tags.items);
-        applyStats(boot.stats);
-        if(boot.newCards){ BOOT_NEWCARDS = boot.newCards; }
-        if(typeof scanSetDraftCount === 'function'){ scanSetDraftCount(boot.draftCount); }
-      } else if(r && r.error==='auth'){ doLogout(); }
-    } catch(e){ /* 上部カード等が更新されないだけなので握りつぶす */ }
-  }
-
   window.addEventListener('hashchange', route);
+  // Service Worker: アプリ本体(index.html / lf-core.js)だけをキャッシュして、オフラインでも起動できるようにする
+  if('serviceWorker' in navigator && location.protocol !== 'file:'){ navigator.serviceWorker.register('sw.js').catch(function(){}); }
 
   function route(){
     if(EL('app').style.display==='none') return;
@@ -1236,20 +1295,9 @@
     EL('entryUnorg').querySelector('b').textContent = stats.unorganizedCount;
     EL('entryFollow').querySelector('b').textContent = stats.followCount;
   }
-  function loadStats(){
-    if(STATS_FRESH){ STATS_FRESH = false; return; } // bootstrap直後の初回ホーム描画は取得済みなのでスキップ
-    api('stats').then(function(r){
-      if(r && r.ok){ applyStats(r.data); }
-      else if(r && r.error==='auth'){ doLogout(); }
-    });
-  }
-
-  function loadEventNames(){
-    return api('eventNames').then(function(r){
-      if(r && r.ok){ EVENT_NAMES = r.data.items||[]; renderEventDatalist(); renderEvChips(); }
-      else if(r && r.error==='auth'){ doLogout(); }
-    });
-  }
+  // 集計・イベント名は端末内データから求める（通信しない）
+  function loadStats(){ if(typeof lfRefreshDerived_==='function') lfRefreshDerived_(); }
+  function loadEventNames(){ if(typeof lfRefreshDerived_==='function') lfRefreshDerived_(); }
   function renderEventDatalist(){
     EL('eventNamesList').innerHTML = EVENT_NAMES.map(function(e){ return '<option value="'+esc(e.name)+'">'; }).join('');
   }
@@ -1274,6 +1322,7 @@
     fill(EL('pref'), f.prefs, '都道府県');
     fill(EL('ind'),  f.industries, '業種');
     fill(EL('role'), f.roles, '役職');
+    sync(); // 選択中の値は保持する（state が正）
     renderChips();
   }
   function fill(sel, arr, label){
@@ -1318,7 +1367,7 @@
   };
 
   // ---- 検索 ----
-  async function search(){
+  function search(){
     state.eventName = EL('eventNameInput').value.trim();
     state.contactFrom = EL('contactFrom').value;
     state.contactTo = EL('contactTo').value;
@@ -1327,15 +1376,8 @@
               followDue: !!state.followDue };
     var hasAny = q.keyword || q.pref || q.industry || q.roleLevel || q.eventName || q.tag || q.followDue;
     if(!hasAny){ EL('metaEl').textContent=''; return; }
-    EL('list').innerHTML='<div class="spin">検索中…</div>';
-    try {
-      var r = await api('search', { q:q });
-      if(!r || !r.ok){ if(r&&r.error==='auth'){ doLogout(); return; }
-        EL('list').innerHTML='<div class="empty"><b>エラー</b>もう一度お試しください。</div>'; return; }
-      render(r.data);
-    } catch(e){
-      EL('list').innerHTML='<div class="empty"><b>通信エラー</b>電波の良い場所で再度お試しください。</div>';
-    }
+    // 端末内データで検索（同期処理。通信なし）
+    render(LFCore.searchCards(lfLive(), q, todayStr()));
   }
   function render(res){
     EL('metaEl').textContent = (state.followDue ? '要フォロー（期限到来）: ' : '') + res.count + ' 件' + (res.limited ? '（上位のみ表示。絞り込んでください）':'');
@@ -1397,19 +1439,11 @@
   EL('sessEvent').onchange = function(){ saveSession({ date:EL('sessDate').value, eventName:this.value }); };
 
   function loadNewList(){
-    // bootstrap のシードが条件一致すればAPIを呼ばず使う（1回限り）
-    if(BOOT_NEWCARDS && newState.days===BOOT_NEWCARDS.days && newState.onlyUnorganized===BOOT_NEWCARDS.onlyUnorganized){
-      var seed = BOOT_NEWCARDS; BOOT_NEWCARDS = null;
-      newState.items = seed.items||[];
-      EL('newHeading').textContent = '新着名刺 '+seed.count+'件';
-      renderNewList();
-      return;
-    }
-    EL('newList').innerHTML = '<div class="spin">読み込み中…</div>';
-    api('newCards', { days:newState.days, onlyUnorganized:newState.onlyUnorganized }).then(function(r){
-      if(!r || !r.ok){ if(r&&r.error==='auth'){doLogout();return;} EL('newList').innerHTML='<div class="empty"><b>エラー</b></div>'; return; }
-      newState.items = r.data.items||[];
-      EL('newHeading').textContent = '新着名刺 '+r.data.count+'件';
+    // 端末内データから求める（通信しない）。端末内データの準備前（リロード直後）は準備ができてから
+    lfOnReady_(function(){
+      var r = LFCore.newCards(lfLive(), { days:newState.days, onlyUnorganized:newState.onlyUnorganized }, todayStr());
+      newState.items = r.items||[];
+      EL('newHeading').textContent = '新着名刺 '+r.count+'件';
       renderNewList();
     });
   }
@@ -1512,27 +1546,17 @@
       var date = document.getElementById('bkDate').value;
       var eventName = document.getElementById('bkEvent').value.trim();
       if(!date){ toast('名刺交換日を入力してください'); return; }
-      var body = { scope:scope, days:newState.days, date:date, eventName:eventName };
-      if(scope==='ids') body.ids = checkedIds;
-      previewing = true;
-      document.getElementById('bkPreviewBtn').disabled = true;
-      document.getElementById('bkPreview').textContent = '確認中…';
-      document.getElementById('bkApplyBtn').disabled = true;
+      if(!eventName){ toast('イベント名を入力してください'); return; }
       document.getElementById('bkConfirmArea').innerHTML='';
-      api('bulkContactPreview', body).then(function(r){
-        previewing = false;
-        document.getElementById('bkPreviewBtn').disabled = false;
-        if(!r || !r.ok){
-          if(r&&r.error==='auth'){ doLogout(); return; }
-          document.getElementById('bkPreview').textContent='エラーが発生しました';
-          return;
-        }
-        previewData = { scope:scope, date:date, eventName:eventName, ids: scope==='ids'?checkedIds:undefined, res:r.data,
-                        markOrganized: document.getElementById('bkOrganize').checked };
-        document.getElementById('bkPreview').textContent =
-          r.data.targetCount+'件に設定します（うち上書き対象 '+r.data.willOverwriteCount+'件、履歴作成済み '+r.data.alreadyHistoryCount+'件）';
-        document.getElementById('bkApplyBtn').disabled = false;
-      });
+      document.getElementById('bkApplyBtn').disabled = true;
+      // 対象は端末内データで確認する（通信しない）。2段階確認の流れ・文言は従来どおり
+      var targets = LFCore.bulkTargets(lfLive(), { scope:scope, days:newState.days, ids: scope==='ids'?checkedIds:undefined }, todayStr());
+      var res = LFCore.bulkPreview(targets, { date:date, eventName:eventName });
+      previewData = { scope:scope, date:date, eventName:eventName, ids: scope==='ids'?checkedIds:undefined, res:res,
+                      markOrganized: document.getElementById('bkOrganize').checked };
+      document.getElementById('bkPreview').textContent =
+        res.targetCount+'件に設定します（うち上書き対象 '+res.willOverwriteCount+'件、履歴作成済み '+res.alreadyHistoryCount+'件）';
+      document.getElementById('bkApplyBtn').disabled = !res.targetCount;
     };
     document.getElementById('bkApplyBtn').onclick = function(){
       if(!previewData || bulkApplying) return;
@@ -1557,28 +1581,22 @@
     if(bulkApplying) return;
     bulkApplying = true;
     setBulkButtonsDisabled(true);
-    var body = { scope:previewData.scope, days:newState.days, date:previewData.date, eventName:previewData.eventName, overwrite:overwrite };
-    if(previewData.scope==='ids') body.ids = previewData.ids;
+    // 対象は端末内で解決し、必ず scope:'ids' と id の配列で1回だけ送る（'unset' は overwrite:false）
+    var targets = LFCore.bulkTargets(lfLive(), { scope:previewData.scope, days:newState.days, ids:previewData.ids }, todayStr());
+    var ids = targets.map(function(t){ return t.id; });
+    var body = { scope:'ids', ids:ids, date:previewData.date, eventName:previewData.eventName,
+                 overwrite: previewData.scope==='unset' ? false : !!overwrite };
     if(previewData.markOrganized) body.markOrganized = true;
-    var n = previewData.res && previewData.res.targetCount;
-    var busyMessage = n ? (n+'件に交換情報を設定しています…') : '交換情報を設定しています…';
-    api('bulkContactApply', body, { busyMessage: busyMessage }).then(function(r){
-      bulkApplying = false;
-      if(!r || !r.ok){
-        if(r&&r.error==='auth'){doLogout();return;}
-        toast('適用に失敗しました');
-        setBulkButtonsDisabled(false);
-        return;
-      }
-      closeModal();
-      BOOT_NEWCARDS = null;
-      toast('交換日 更新 '+r.data.updatedDateCount+'件／履歴 作成 '+r.data.createdHistoryCount+'件／重複スキップ '+r.data.skippedDupCount+'件'
-        +(r.data.organizedCount?'／整理済み '+r.data.organizedCount+'件':''));
-      saveSession({ date: previewData.date, eventName: previewData.eventName });
-      loadSessionIntoBar();
-      loadNewList();
-      loadEventNames();
-    });
+    var ok = lfWrite('bulkContactApply', body, '交換情報を一括設定（'+ids.length+'件）');
+    bulkApplying = false;
+    if(!ok){ setBulkButtonsDisabled(false); return; }
+    var c = (LF.lastOp && LF.lastOp.counts) || {};
+    closeModal();
+    toast('交換日 更新 '+(c.updatedDateCount||0)+'件／履歴 作成 '+(c.createdHistoryCount||0)+'件／重複スキップ '+(c.skippedDupCount||0)+'件'
+      +(c.organizedCount?'／整理済み '+c.organizedCount+'件':''));
+    saveSession({ date: previewData.date, eventName: previewData.eventName });
+    loadSessionIntoBar();
+    loadNewList();
   }
 </script>
 <script>
@@ -1689,13 +1707,12 @@
         followUp: container.querySelector('.cf-follow').checked,
         followDate: container.querySelector('.cf-followdate').value
       };
-      api('addContact', body).then(function(r){
-        if(!r || !r.ok){ if(r&&r.error==='auth'){doLogout();return;} toast('追加に失敗しました'); return; }
-        BOOT_NEWCARDS = null;
-        if(r.data.duplicate){ toast('同じ履歴が既にあります'); } else { toast('接触履歴を追加しました'); }
-        container.innerHTML='';
-        if(onDone) onDone(r.data);
-      });
+      var rec = LF.recs[personId];
+      if(!lfWrite('addContact', body, '接触履歴を追加: '+(rec ? rec.card.name : ''))) return;
+      var dup = !!(LF.lastOp && LF.lastOp.duplicate);
+      if(dup){ toast('同じ履歴が既にあります'); } else { toast('接触履歴を追加しました'); }
+      container.innerHTML='';
+      if(onDone) onDone({ duplicate:dup });
     };
     container.querySelector('.cf-cancel').onclick = function(){ container.innerHTML=''; if(onDone) onDone(null); };
   }
@@ -1724,17 +1741,16 @@
     if(reviewState.index >= reviewState.list.length){ renderReviewDone(); return; }
     var item = reviewState.list[reviewState.index];
     EL('reviewHead').textContent = '新着名刺 '+reviewState.list.length+'件　'+(reviewState.index+1)+' / '+reviewState.list.length;
-    EL('reviewFormBox').innerHTML = '<div class="spin">読み込み中…</div>';
     EL('reviewImageBox').innerHTML='';
     EL('reviewContactBox').innerHTML='';
-    api('person', { id:item.id }).then(function(r){
-      if(!r || !r.ok){ if(r&&r.error==='auth'){doLogout();return;} EL('reviewFormBox').innerHTML='<div class="empty"><b>エラー</b></div>'; return; }
-      renderReviewPerson(item.id, r.data);
-      renderCardImageBox(EL('reviewImageBox'), item.id);
-      // 次の1人のサムネを先読み（キャッシュに載せるだけ。表示はしない）
-      var nextItem = reviewState.list[reviewState.index+1];
-      if(nextItem){ fetchCardImage(nextItem.id, 'front', 'thumb').catch(function(){}); }
-    });
+    var rec = LF.recs[item.id];
+    if(!rec || rec.deleted){ EL('reviewFormBox').innerHTML='<div class="empty"><b>エラー</b></div>'; return; }
+    renderReviewPerson(item.id, LFCore.personData(rec)); // 端末内データから即表示（通信しない）
+    renderCardImageBox(EL('reviewImageBox'), item.id);
+    // 次の1人のサムネを先読み（キャッシュに載せるだけ。表示はしない）
+    var nextItem = reviewState.list[reviewState.index+1];
+    var nextRec = nextItem && LF.recs[nextItem.id];
+    if(nextRec && (nextRec.img & 1) && (MOCK || navigator.onLine !== false)){ fetchCardImage(nextItem.id, 'front', 'lite').catch(function(){}); }
   }
   function markLocalOrganized(id, val){
     reviewState.list.forEach(function(p){ if(p.id===id) p.organized=val; });
@@ -1758,25 +1774,18 @@
     EL('reviewContactBox').innerHTML = '<button type="button" class="sectionbtn" id="rvAddContactBtn">接触履歴を追加</button><div id="rvContactFormBox"></div>';
 
     document.getElementById('rvSaveNext').onclick = function(){
-      api('savePerson', { id:id, crm: collectCrmForm(EL('reviewFormBox')), organized:true }).then(function(r){
-        if(r && r.ok) loadTagCandidates();
-        if(!r || !r.ok){ if(r&&r.error==='auth'){doLogout();return;} toast('保存に失敗しました'); return; }
-        BOOT_NEWCARDS = null;
-        markLocalOrganized(id, true);
-        toast('保存しました');
-        reviewState.index++; loadReviewPerson();
-      });
+      if(!lfWrite('savePerson', { id:id, crm: collectCrmForm(EL('reviewFormBox')), organized:true }, 'メモを保存: '+(card.name||''))) return;
+      markLocalOrganized(id, true);
+      toast('保存しました');
+      reviewState.index++; loadReviewPerson();
     };
     document.getElementById('rvSkip').onclick = function(){ reviewState.index++; loadReviewPerson(); };
     document.getElementById('rvOrganize').onclick = function(){
-      api('markOrganized', { id:id, organized: !organized }).then(function(r){
-        if(!r || !r.ok){ if(r&&r.error==='auth'){doLogout();return;} toast('更新に失敗しました'); return; }
-        BOOT_NEWCARDS = null;
-        markLocalOrganized(id, r.data.organized);
-        toast(r.data.organized?'整理済みにしました':'未整理に戻しました');
-        data.crm.organized = r.data.organized;
-        renderReviewPerson(id, data);
-      });
+      if(!lfWrite('markOrganized', { id:id, organized: !organized }, (organized?'未整理に戻す: ':'整理済みにする: ')+(card.name||''))) return;
+      var now = !organized;
+      markLocalOrganized(id, now);
+      toast(now?'整理済みにしました':'未整理に戻しました');
+      renderReviewPerson(id, LFCore.personData(LF.recs[id]));
     };
     document.getElementById('rvSns').onclick = function(){ location.hash='#sns/'+id; };
     document.getElementById('rvAddContactBtn').onclick = function(){
@@ -1820,9 +1829,12 @@
     loadPerson(id);
   }
   function loadPerson(id){
-    api('person', { id:id }).then(function(r){
-      if(!r || !r.ok){ if(r&&r.error==='auth'){doLogout();return;} EL('personInfo').innerHTML='<div class="empty"><b>取得できませんでした</b></div>'; return; }
-      renderPerson(id, r.data);
+    // 端末内データから即表示（通信しない）。端末内データの準備前（リロード直後）は準備ができてから
+    lfOnReady_(function(){
+      if(CURRENT_PERSON_ID !== id) return;
+      var rec = LF.recs[id];
+      if(!rec || rec.deleted){ EL('personInfo').innerHTML='<div class="empty"><b>取得できませんでした</b></div>'; return; }
+      renderPerson(id, LFCore.personData(rec));
     });
   }
   function personInfoHtml(card){
@@ -1873,16 +1885,12 @@
   }
   function renderNickRow_(id, nick, editing){
     var box = EL('nickRow'); if(!box) return;
-    var offline = (typeof isOnline_==='function') && !isOnline_();
     if(!editing){
       box.innerHTML = '<span class="nicklabel">ニックネーム</span>'
-        + '<button type="button" class="nickbtn" id="nickEditBtn"'+(offline?' disabled':'')+'>'
+        + '<button type="button" class="nickbtn" id="nickEditBtn">'
         + (nick ? '<span class="nickval">'+esc(nick)+'</span>' : '<span class="nickadd">＋ ニックネームを追加</span>')
-        + '</button>' + (offline ? '<span class="nicklabel">オンライン時に編集できます</span>' : '');
-      EL('nickEditBtn').onclick = function(){
-        if(typeof isOnline_==='function' && !isOnline_()){ toast('オンライン時に編集してください'); return; }
-        renderNickRow_(id, nick, true);
-      };
+        + '</button>';
+      EL('nickEditBtn').onclick = function(){ renderNickRow_(id, nick, true); }; // オフラインでも編集できる
       return;
     }
     box.innerHTML = '<input type="text" id="nickInput" maxlength="'+(NICK_MAX+20)+'" placeholder="例：たむさん、とみぃ" autocomplete="off">'
@@ -1893,18 +1901,12 @@
     var save = function(){
       var v = normalizeNick_(inp.value);
       if(v.length > NICK_MAX){ toast('ニックネームは'+NICK_MAX+'文字以内にしてください'); return; }
-      if(typeof isOnline_==='function' && !isOnline_()){ toast('オンライン時に保存してください'); return; }
-      api('updateNickname', { contactId:id, nickname:v }).then(function(r){
-        if(!r || !r.ok){
-          if(r && r.error==='auth'){ doLogout(); return; }
-          toast(r && r.error==='too_long' ? 'ニックネームは'+NICK_MAX+'文字以内にしてください' : '保存に失敗しました');
-          return;
-        }
-        var saved = (r.data && r.data.nickname != null) ? r.data.nickname : v;
-        toast(saved ? 'ニックネームを保存しました' : 'ニックネームを削除しました');
-        if(typeof eightApplyNickname_==='function') eightApplyNickname_(id, saved);
-        renderNickRow_(id, saved, false);
-      });
+      var info = CURRENT_PERSON_INFO || {};
+      if(!lfWrite('updateNickname', { contactId:id, nickname:v }, 'ニックネーム: '+(info.name||''))) return;
+      var rec = LF.recs[id];
+      var saved = rec ? rec.crm.nickname : v;
+      toast(saved ? 'ニックネームを保存しました' : 'ニックネームを削除しました');
+      renderNickRow_(id, saved, false);
     };
     EL('nickSaveBtn').onclick = save;
     inp.onkeydown = function(e){ if(e.key==='Enter'){ e.preventDefault(); save(); } };
@@ -1934,20 +1936,13 @@
     EL('personSaveRow').innerHTML = '<button type="button" id="pSaveBtn" class="primary">保存</button>'
       + '<button type="button" id="pOrganizeBtn">'+(organized?'未整理に戻す':'整理済みにする')+'</button>';
     document.getElementById('pSaveBtn').onclick = function(){
-      api('savePerson', { id:id, crm: collectCrmForm(EL('personFormBox')), organized: organized }).then(function(r){
-        if(r && r.ok) loadTagCandidates();
-        if(!r || !r.ok){ if(r&&r.error==='auth'){doLogout();return;} toast('保存に失敗しました'); return; }
-        BOOT_NEWCARDS = null;
-        toast('保存しました');
-      });
+      if(!lfWrite('savePerson', { id:id, crm: collectCrmForm(EL('personFormBox')), organized: organized }, 'メモを保存: '+(card.name||''))) return;
+      toast('保存しました');
     };
     document.getElementById('pOrganizeBtn').onclick = function(){
-      api('markOrganized', { id:id, organized: !organized }).then(function(r){
-        if(!r || !r.ok){ if(r&&r.error==='auth'){doLogout();return;} toast('更新に失敗しました'); return; }
-        BOOT_NEWCARDS = null;
-        toast(r.data.organized?'整理済みにしました':'未整理に戻しました');
-        loadPerson(id);
-      });
+      if(!lfWrite('markOrganized', { id:id, organized: !organized }, (organized?'未整理に戻す: ':'整理済みにする: ')+(card.name||''))) return;
+      toast(!organized?'整理済みにしました':'未整理に戻しました');
+      renderPerson(id, LFCore.personData(LF.recs[id])); // 保存後に取り直さず、端末内データから描き直す
     };
     // 人物情報の描画完了後に名刺画像サムネを非同期表示
     renderCardImageBox(EL('personImageBox'), id);
@@ -1976,24 +1971,24 @@
     loadSnsSearch(id);
   }
   function loadSnsPersonHead(id){
-    api('person', { id:id }).then(function(r){
-      if(!r || !r.ok){ if(r&&r.error==='auth'){doLogout();return;} EL('snsPersonHead').innerHTML=''; return; }
-      var card = r.data.card;
+    lfOnReady_(function(){
+      if(CURRENT_SNS_ID !== id) return;
+      var rec = LF.recs[id];
+      if(!rec || rec.deleted){ EL('snsPersonHead').innerHTML=''; return; }
+      var data = LFCore.personData(rec), card = data.card;
       EL('snsPersonHead').innerHTML = '<div class="name3">'+esc(card.name||'(氏名不明)')+'</div><div class="sub3">'+esc([card.company, card.title].filter(Boolean).join(' / '))+'</div>';
-      renderSnsCurrent(id, r.data.sns);
-      var checkedAt = r.data.sns && r.data.sns.snsCheckedAt;
+      renderSnsCurrent(id, data.sns);
+      var checkedAt = data.sns && data.sns.snsCheckedAt;
       EL('snsCheckedState').textContent = checkedAt ? ('SNS確認済み（'+checkedAt+'）') : 'SNS未確認';
       EL('snsMarkCheckedBtn').hidden = !!checkedAt;
     });
   }
   EL('snsMarkCheckedBtn').onclick = function(){
     var id = CURRENT_SNS_ID; if(!id) return;
-    api('snsMarkChecked', { id:id }).then(function(r){
-      if(!r || !r.ok){ if(r&&r.error==='auth'){doLogout();return;} toast('更新に失敗しました'); return; }
-      BOOT_NEWCARDS = null;
-      toast('SNS確認済みにしました');
-      loadSnsPersonHead(id);
-    });
+    var rec = LF.recs[id];
+    if(!lfWrite('snsMarkChecked', { id:id }, 'SNS確認済み: '+(rec ? rec.card.name : ''))) return;
+    toast('SNS確認済みにしました');
+    loadSnsPersonHead(id);
   };
   function renderSnsCurrent(id, sns){
     sns = sns||{};
@@ -2008,17 +2003,18 @@
     EL('snsCurrentBody').innerHTML = any ? html : '<div class="dimtext">確定済みのSNSはまだありません</div>';
     Array.prototype.forEach.call(EL('snsCurrentBody').querySelectorAll('.snsRemoveBtn'), function(btn){
       btn.onclick = function(){
-        api('snsRemove', { id:id, platform: btn.getAttribute('data-platform') }).then(function(r){
-          if(!r || !r.ok){ if(r&&r.error==='auth'){doLogout();return;} toast('解除に失敗しました'); return; }
-          BOOT_NEWCARDS = null;
-          toast('解除しました');
-          loadSnsPersonHead(id);
-        });
+        var rec = LF.recs[id];
+        if(!lfWrite('snsRemove', { id:id, platform: btn.getAttribute('data-platform') }, 'SNSを解除: '+(rec ? rec.card.name : ''))) return;
+        toast('解除しました');
+        loadSnsPersonHead(id);
       };
     });
   }
   function loadSnsDetect(id){
-    api('snsDetectFromSite', { id:id }).then(function(r){
+    // 公式サイトの取得はサーバー側で行うため、ここだけは通信のまま（オーバーレイは出さない）
+    if(typeof isOnline_==='function' && !isOnline_()){ EL('snsDetectBody').innerHTML='<div class="dimtext">オフラインのため自動検出できません</div>'; return; }
+    api('snsDetectFromSite', { id:id }, { silent:true }).then(function(r){
+      if(CURRENT_SNS_ID !== id) return;
       if(!r || !r.ok){ if(r&&r.error==='auth'){doLogout();return;} EL('snsDetectBody').innerHTML='<div class="dimtext">公式サイトを取得できませんでした</div>'; return; }
       var d = r.data;
       if(d.error){ EL('snsDetectBody').innerHTML='<div class="dimtext">公式サイトを取得できませんでした</div>'; return; }
@@ -2035,12 +2031,16 @@
           doSnsSave(id, c.platform, c.url);
         };
       });
+    }).catch(function(){
+      if(CURRENT_SNS_ID === id) EL('snsDetectBody').innerHTML='<div class="dimtext">オフラインのため自動検出できません</div>';
     });
   }
   function loadSnsSearch(id){
-    api('snsSearchLinks', { id:id }).then(function(r){
-      if(!r || !r.ok){ if(r&&r.error==='auth'){doLogout();return;} EL('snsSearchBody').innerHTML=''; return; }
-      var links = r.data.links||[];
+    lfOnReady_(function(){
+      if(CURRENT_SNS_ID !== id) return;
+      var rec = LF.recs[id];
+      if(!rec || rec.deleted){ EL('snsSearchBody').innerHTML=''; return; }
+      var links = LFCore.snsSearchLinks(rec).links||[];
       EL('snsSearchBody').innerHTML = '<div class="searchlinks">' + links.map(function(l){
         var label = l.label || PLATFORM_LABELS[l.platform] || l.platform;
         var out = '';
@@ -2053,19 +2053,11 @@
     });
   }
   function doSnsSave(id, platform, url, onDone){
-    api('snsSave', { id:id, platform:platform, url:url }).then(function(r){
-      if(!r || !r.ok){
-        if(r&&r.error==='auth'){ doLogout(); return; }
-        if(r&&r.error==='bad_url'){ toast('https:// から始まる URL を入力してください'); return; }
-        if(r&&r.error==='bad_domain'){ toast('このSNSのドメインではありません'); return; }
-        toast('保存に失敗しました'); return;
-      }
-      BOOT_NEWCARDS = null;
-      toast('確定しました');
-      if(onDone) onDone();
-      loadSnsPersonHead(id);
-      loadSnsDetect(id);
-    });
+    var rec = LF.recs[id];
+    if(!lfWrite('snsSave', { id:id, platform:platform, url:url }, 'SNSを確定: '+(rec ? rec.card.name : ''))) return; // URL/ドメインの不正は lfWrite がトーストで知らせる
+    toast('確定しました');
+    if(onDone) onDone();
+    loadSnsPersonHead(id);
   }
   EL('snsManualBtn').onclick = function(){
     if(!CURRENT_SNS_ID) return;
@@ -2076,7 +2068,7 @@
 </script>
 <script>
   // ==================== モックモード（?mock=1 のみ有効。本番挙動には影響しない） ====================
-  var MOCK_TRASH = {}, MOCK_VER = 1; // モック用: ゴミ箱(id→deletedAt)と一覧version
+  var MOCK_TRASH = {}, MOCK_VER = 1, MOCK_REV = 0; // モック用: ゴミ箱(id→deletedAt)・一覧version・sync の rev
   var MOCK_DB = { persons: [
     { card:{ id:'M00001', company:'株式会社ABC商事', dept:'営業部', title:'代表取締役', roleLevel:'経営者', name:'田中太郎', industry:'IT', email:'tanaka@abc.co.jp', postal:'100-0001', pref:'東京都', city:'千代田区', address:'東京都千代田区1-1-1', telCompany:'03-1111-2222', mobile:'090-1111-2222', fax:'', url:'https://abc-example.co.jp', exchanged:'2026-09-05', importedAt:'2026-09-08', batchId:'eight-20260908-0900', biko:'' },
       crm:{ organized:false, importance:'高', relationship:'初対面', tags:['経営者','要フォロー'], needs:'新規取引先探し', canIntroduce:'', wantIntroduce:'', nextAction:'', nextActionDate:'', memo:'' },
@@ -2120,11 +2112,40 @@
     var ymd = String(iso||'').replace(/-/g,'').slice(2,8);
     return (eventName?eventName+' ':'') + ymd;
   }
+  // MOCK_DB の1人 → sync のレコード形式（空の項目・既定値はキーごと省略）
+  function mockSyncRecord_(p){
+    var rec = { id:p.card.id, rev:MOCK_REV, card:{} };
+    var dg = String(p.card.id||'').replace(/\D/g,''), ld = dg.slice(-1);
+    if(dg !== '' && parseInt(ld,10)%2 === 0){ rec.img = 1 | (ld==='2' ? 2 : 0); } // cardImage のモックと同じ規則（末尾が偶数なら表あり、2なら裏も）
+    Object.keys(p.card).forEach(function(k){ if(k!=='id' && p.card[k]) rec.card[k] = p.card[k]; });
+    var crm = {};
+    if(p.crm.organized) crm.organized = true;
+    ['importance','relationship','needs','canIntroduce','wantIntroduce','nextAction','nextActionDate','memo','nickname'].forEach(function(k){ if(p.crm[k]) crm[k] = p.crm[k]; });
+    if(p.crm.tags && p.crm.tags.length) crm.tags = p.crm.tags.slice();
+    if(Object.keys(crm).length) rec.crm = crm;
+    var sns = {};
+    Object.keys(p.sns).forEach(function(k){ if(p.sns[k]) sns[k] = p.sns[k]; });
+    if(Object.keys(sns).length) rec.sns = sns;
+    if(p.histories.length){
+      rec.histories = p.histories.map(function(h){
+        var o = {};
+        ['contactDate','eventName','contactType','memo','followDate','createdAt'].forEach(function(k){ if(h[k]) o[k] = h[k]; });
+        if(h.followUp) o.followUp = true;
+        return o;
+      });
+    }
+    return rec;
+  }
   function mockApi(action, body){
     return new Promise(function(resolve){ setTimeout(function(){ resolve(mockHandle(action, body||{})); }, 120); });
   }
   function mockHandle(action, body){
     if(action==='ping') return {ok:true, data:{}};
+    if(action==='sync'){
+      MOCK_REV++;
+      var syncItems = MOCK_DB.persons.filter(function(p){ return !MOCK_TRASH[p.card.id]; }).map(mockSyncRecord_);
+      return {ok:true, data:{ changed:true, full:true, rev:MOCK_REV, items:syncItems, deletedIds:[], draftCount:0 }};
+    }
     if(action==='bootstrap'){
       var bDays = body.days || 7;
       var bOnlyUnorg = (body.onlyUnorganized===undefined) ? true : !!body.onlyUnorganized;
@@ -2368,7 +2389,7 @@
   }
 </script>
 <script>
-  // ==================== Eight風 一覧UI（IndexedDBキャッシュ＋listLite/listDelta/getThumbs） ====================
+  // ==================== Eight風 一覧UI（端末内データ(IndexedDB meishi2)＋sync/getThumbs） ====================
   // LIST_SCHEMA 3: nk(ニックネーム)を追加。schema が違う一覧キャッシュは捨てて取り直す。
   // IDB_VERSION 2: 一覧に検索用キー(k/e/p/a/i/ev/tg)を追加したスキーマ。旧(v1)の一覧キャッシュは破棄して取り直す。
   // IDB_VERSION 3: スマホ撮影の送信キュー用ストア scanQueue を追加（list / thumbs は変更しない）。
@@ -2422,43 +2443,12 @@
     }).catch(function(){});
   }
 
-  // listLite/listDelta は転送量削減のため短縮キーで返る。ここで展開してから使う。
-  //   id,n,c,t,d,th に加え k(よみ) e(メール) p(電話・数字のみ) a(都道府県+市区) i(業種) ev(イベント名) tg(タグ配列)
-  function expandListItems_(arr){
-    return (arr || []).map(function(it){
-      return { id: it.id, name: it.n, company: it.c, title: it.t, exchangedAt: it.d, thumbFileId: it.th,
-               kana: it.k || '', email: it.e || '', tel: it.p || '', addr: it.a || '',
-               industry: it.i || '', events: it.ev || '', tags: it.tg || [], nickname: it.nk || '' };
-    });
-  }
-
-  // 検索用の正規化: NFKC → 小文字化 → カタカナをひらがなに統一 → 空白・ハイフン・括弧を除去
-  // （半角/全角、ひらがな/カタカナ、電話番号のハイフン有無の揺れを吸収する）
-  var EIGHT_STRIP_RE = /[\s　()\[\]{}<>「」『』【】〔〕〈〉《》\-‐-―−－]/g;
-  function eightNormalize(s){
-    s = String(s == null ? '' : s);
-    try { s = s.normalize('NFKC'); } catch(e){}
-    s = s.toLowerCase().replace(/[ァ-ヶ]/g, function(ch){ return String.fromCharCode(ch.charCodeAt(0) - 0x60); });
-    return s.replace(EIGHT_STRIP_RE, '');
-  }
-  // 各行の検索用文字列(_s)は読み込み時に1回だけ作る。項目ごとに正規化して空白1つで連結するので、
-  // 語が項目をまたいで誤ヒットしない。_s は非列挙なので IndexedDB には保存されない。
-  function eightIndexItem_(it){
-    var parts = [it.name, it.company, it.title, it.kana, it.email, it.addr, it.industry];
-    if(it.tel) parts = parts.concat(String(it.tel).split(' '));
-    if(it.events) parts = parts.concat(String(it.events).split(' '));
-    if(it.tags && it.tags.length) parts = parts.concat(it.tags);
-    if(it.nickname) parts = parts.concat(String(it.nickname).split('、'));
-    Object.defineProperty(it, '_s', { value: parts.map(eightNormalize).join(' '), writable:true, configurable:true, enumerable:false });
-  }
-  function eightIndexItems_(items){ for(var i=0; i<items.length; i++) eightIndexItem_(items[i]); }
+  // 検索用の正規化・語の分割は lf-core.js(LFCore) に集約。検索用文字列(rec.s)は同期時・変更時に1回だけ作って端末内に保存する。
+  function eightNormalize(s){ return LFCore.normalize(s); }
   // スペース区切りの語(正規化済み)。複数語は AND 検索
-  function eightQueryWords_(q){
-    return String(q || '').split(/[\s　]+/).map(eightNormalize).filter(function(w){ return w; });
-  }
+  function eightQueryWords_(q){ return LFCore.queryWords(q); }
 
   var eightAllItems = [];
-  var eightVersion = null;
   var eightSortMode = 'exchangedAt'; // 'exchangedAt' | 'name'
   var eightKeyword = '';
   var eightTagFilter = '';           // タグ絞り込み(キーワードと併用可)
@@ -2506,14 +2496,10 @@
     var items = eightBaseList_();
     if(!words.length && !tag) return items;
     var memoSet = (eightMemo && eightMemo.q === eightKeyword) ? eightMemo.set : null;
-    var n = words.length;
-    return items.filter(function(it){
-      if(tag && !(it.tags && it.tags.indexOf(tag) >= 0)) return false;
-      if(!n) return true;
-      var s = it._s || '', i = 0;
-      for(; i < n; i++){ if(s.indexOf(words[i]) < 0) break; }
-      return i === n || !!(memoSet && memoSet[it.id]);
-    });
+    var t0 = performance.now();
+    var out = LFCore.matchItems(items, words, tag, memoSet);
+    PERF.search = { ms: Math.round((performance.now() - t0) * 10) / 10, hits: out.length, at: Date.now() }; // 検索1回の所要（絞り込み部分）
+    return out;
   }
   function eightSortedFiltered(){
     var items = eightMatchItems_();
@@ -2721,18 +2707,14 @@
   });
 
   // メモ・履歴も検索: 本文の部分一致で見つかった名刺IDを、いまの検索結果に合わせて表示する
-  EL('eightMemoBtn').addEventListener('click', async function(){
+  // 端末内データで検索する（通信しない・オフライン可）
+  EL('eightMemoBtn').addEventListener('click', function(){
     var q = eightKeyword;
     if(!eightQueryWords_(q).length) return;
-    if(!isOnline_()){ toast('オンライン時に操作してください'); return; }
-    var r;
-    try { r = await api('searchText', { q:q }, { busyMessage:'メモ・履歴を検索中…' }); }
-    catch(e){ toast('通信エラーのため検索できませんでした'); return; }
-    if(r && r.error === 'auth'){ doLogout(); return; }
-    if(!r || !r.ok){ toast('メモ・履歴の検索に失敗しました'); return; }
-    var set = {}, ids = (r.data && r.data.ids) || [];
+    var res = LFCore.searchMemo(lfLive(), q);
+    var set = {}, ids = res.ids || [];
     ids.forEach(function(id){ set[id] = true; });
-    eightMemo = { q:q, set:set, count:ids.length, limited:!!(r.data && r.data.limited) };
+    eightMemo = { q:q, set:set, count:ids.length, limited:!!res.limited };
     eightRebuild();
   });
 
@@ -2800,10 +2782,11 @@
   function updateOnlineUi_(){
     var on = isOnline_();
     var msg = on ? '' : 'オンライン時に操作してください';
-    var del = EL('eightSelDelete'); if(del) del.disabled = !on || eightSelIds_().length === 0;
-    EL('eightSelHint').textContent = msg;
-    EL('personDeleteBtn').disabled = !on;
-    EL('personDeleteHint').textContent = msg;
+    // 削除は端末内で即時反映する（オフラインでも可）。ゴミ箱の操作だけオンライン必須
+    var del = EL('eightSelDelete'); if(del) del.disabled = eightSelIds_().length === 0;
+    EL('eightSelHint').textContent = '';
+    EL('personDeleteBtn').disabled = false;
+    EL('personDeleteHint').textContent = '';
     document.querySelectorAll('[data-needs-online]').forEach(function(b){
       b.disabled = !on || (b.hasAttribute('data-needs-sel') && trashSelIds_().length === 0);
     });
@@ -2822,111 +2805,55 @@
   }
   window.addEventListener('resize', eightSetHeaderVars);
 
-  // 一覧データ(サーバー応答)を取り込む。deletedIds が来たら、他の端末で削除された名刺をキャッシュから確実に消す
-  function eightApplyServerData_(data){
-    var items = expandListItems_(data.items);
-    if(data.deletedIds && data.deletedIds.length){
-      var gone = {}; data.deletedIds.forEach(function(id){ gone[id] = true; });
-      items = items.filter(function(it){ return !gone[it.id]; });
-    }
-    eightIndexItems_(items);
-    eightAllItems = items; eightVersion = data.version;
-    eightInvalidate_();
-    eightPersist_();
-  }
-  // ニックネームを保存した直後に、一覧・検索用文字列・IndexedDB へ即時反映する
-  function eightApplyNickname_(id, nick){
-    for(var i=0; i<eightAllItems.length; i++){
-      if(eightAllItems[i].id === id){
-        eightAllItems[i].nickname = nick || '';
-        eightIndexItem_(eightAllItems[i]);
-        break;
-      }
-    }
-    eightInvalidate_();
-    if(typeof eightRebuild==='function' && EL('eightList')) { try { eightRebuild(); } catch(e){} }
-    eightPersist_();
-  }
-  function eightPersist_(){
-    idbSet('list', IDB_LIST_KEY, { schema:LIST_SCHEMA, version:eightVersion, items:eightAllItems }).catch(function(){});
-  }
-  // 復元などで一覧を取り直したい時（起動時の listDelta とは別。起動時の呼び出し回数は増やさない）
-  async function eightReloadFromServer(){
-    try {
-      var r = await api('listLite', {}, { silent:true });
-      if(r && r.ok && r.data){ eightApplyServerData_(r.data); eightRebuild(); }
-    } catch(e){}
+  // 描き直し（スクロール位置を保つ）: 直前に描いていた件数まで段階描画をやり直し、scrollY を戻す
+  function eightRefreshKeep_(){
+    var n = eightRenderedCount, y = window.scrollY;
+    eightRebuild();
+    while(eightRenderedCount < n && eightRenderedCount < eightRenderList.length){ eightAppendPage(); }
+    if(!EL('view-home').hidden && window.scrollY !== y){ window.scrollTo(0, y); }
   }
 
-  // 起動時: IndexedDBキャッシュがあれば即描画→裏でlistDelta(sinceVersion)。無ければスピナー→listLite。
+  // 起動: 端末内データ(IndexedDB meishi2)があれば即描画→裏で sync(差分)。無ければ(初回)全件を取得する。
   async function initEightList(){
     eightSetHeaderVars();
-    var cached = null;
-    try { cached = await idbGet('list', IDB_LIST_KEY); } catch(e){}
-    if(cached && cached.schema === LIST_SCHEMA && cached.items && cached.items.length){
-      eightAllItems = cached.items; eightVersion = cached.version;
-      eightIndexItems_(eightAllItems); eightInvalidate_();
-      eightRebuild();
+    var n = 0;
+    try { n = await lfLoadLocal(); } catch(e){}
+    var obLoaded = lfLoadOutbox_(); // 未送信の操作（pending を作り直す）。sync の前に済ませる
+    if(n > 0){
+      lfAfterChange_();
       eightSetHeaderVars();
-      try {
-        var d = await api('listDelta', { sinceVersion: eightVersion }, { silent:true });
-        if(d && d.ok && d.data && d.data.changed){
-          eightApplyServerData_(d.data);
-          eightRebuild();
-        } else if(d && d.error==='auth'){ doLogout(); }
-      } catch(e){}
+      PERF.bootMs = Math.round(performance.now()); // ページ読み込み開始から一覧表示まで
+      lfMarkReady_();
+      await obLoaded; lfOutboxUi_();
+      lfKick_(); lfSync(); // 未送信の再送と、裏で差分同期
       return;
     }
     EL('eightList').innerHTML = '<div class="eightspin">読み込み中…</div>';
-    try {
-      var r = await api('listLite', {}, { busyMessage:'一覧を取得中…' });
-      if(r && r.ok && r.data){
-        eightApplyServerData_(r.data);
-        eightRebuild();
-        eightSetHeaderVars();
-      } else if(r && r.error==='auth'){ doLogout(); }
-      else { EL('eightList').innerHTML = '<div class="eightempty"><b>取得できませんでした</b></div>'; }
-    } catch(e){
-      EL('eightList').innerHTML = '<div class="eightempty"><b>通信エラー</b></div>';
+    await obLoaded; lfOutboxUi_();
+    showBusy('初回データを取得中…');
+    var ok = false;
+    try { ok = await lfSync({ full:true }); } finally { hideBusy(); }
+    lfMarkReady_();
+    lfKick_(); // 未送信の操作が残っていれば（ログアウト→再ログイン直後など）全件取得後に送る
+    if(ok){
+      PERF.bootMs = Math.round(performance.now());
+      eightSetHeaderVars();
+    } else {
+      EL('eightList').innerHTML = '<div class="eightempty"><b>取得できませんでした</b><button type="button" id="eightRetry">再試行</button></div>';
+      EL('eightRetry').onclick = function(){ initEightList(); };
     }
   }
 
   // ==================== 削除（ゴミ箱方式）====================
-  // 一覧キャッシュから取り除く。undo 用に取り除いた行を返す
-  function eightRemoveLocal_(ids){
-    var set = {};
-    ids.forEach(function(id){ set[id] = true; delete eightSel[id]; });
-    var removed = [], keep = [];
-    eightAllItems.forEach(function(it){ (set[it.id] ? removed : keep).push(it); });
-    eightAllItems = keep;
-    eightInvalidate_(); eightPersist_(); eightRebuild();
-    return { ids:ids, items:removed };
-  }
-  function eightRestoreLocal_(res){
-    var have = {};
-    eightAllItems.forEach(function(it){ have[it.id] = true; });
-    res.items.forEach(function(it){ if(!have[it.id]) eightAllItems.push(it); });
-    eightInvalidate_(); eightPersist_(); eightRebuild();
-    if(res.items.length < res.ids.length){ eightReloadFromServer(); } // 手元に無かった行は取り直す
-  }
-  async function doDeleteCards_(ids){
-    var r;
-    try { r = await api('deleteCards', { ids:ids }, { busyMessage: ids.length+'件を削除しています…' }); }
-    catch(e){ toast('通信エラーのため削除できませんでした'); return null; }
-    if(r && r.error === 'auth'){ doLogout(); return null; }
-    if(!r || !r.ok){ toast('削除に失敗しました'); return null; }
-    BOOT_NEWCARDS = null;
-    return eightRemoveLocal_(ids);
+  // 削除は端末内へ即時反映してから送信する（lfWrite）。オフラインでも可
+  function doDeleteCards_(ids){
+    ids.forEach(function(id){ delete eightSel[id]; });
+    if(!lfWrite('deleteCards', { ids:ids }, '削除（'+ids.length+'件）')) return null;
+    return { ids:ids };
   }
   function showUndoToast_(res){
-    toastAction('削除しました'+(res.ids.length>1?'（'+res.ids.length+'件）':''), '元に戻す', async function(){
-      var r;
-      try { r = await api('restoreCards', { ids:res.ids }, { busyMessage:'元に戻しています…' }); }
-      catch(e){ toast('通信エラーのため元に戻せませんでした'); return; }
-      if(r && r.error === 'auth'){ doLogout(); return; }
-      if(!r || !r.ok){ toast('元に戻せませんでした'); return; }
-      BOOT_NEWCARDS = null;
-      eightRestoreLocal_(res);
+    toastAction('削除しました'+(res.ids.length>1?'（'+res.ids.length+'件）':''), '元に戻す', function(){
+      if(!lfWrite('restoreCards', { ids:res.ids }, '削除を元に戻す（'+res.ids.length+'件）')) return;
       toast('元に戻しました');
     }, 5000);
   }
@@ -2938,7 +2865,6 @@
   // targets: [{id,name,company}]。twoStep=true は「対象を確認 → 削除」の2段階（一括削除用）
   var deleting_ = false;
   function openDeleteModal_(targets, twoStep, afterFn){
-    if(!isOnline_()){ toast('オンライン時に操作してください'); return; }
     var single = targets.length === 1;
     var html = '<div class="modaltitle">'+(single ? 'この名刺を削除しますか？' : targets.length+'件の名刺を削除')+'</div>'
       + '<div class="previewbox" id="delPreview">'+(twoStep ? '「対象を確認」を押してください' : targetListHtml_(targets))+'</div>'
@@ -2957,10 +2883,10 @@
         document.getElementById('delApplyBtn').disabled = false;
       };
     }
-    document.getElementById('delApplyBtn').onclick = async function(){
+    document.getElementById('delApplyBtn').onclick = function(){
       if(deleting_) return;
       deleting_ = true;
-      var res = await doDeleteCards_(targets.map(function(t){ return t.id; }));
+      var res = doDeleteCards_(targets.map(function(t){ return t.id; }));
       deleting_ = false;
       if(res){ closeModal(); if(afterFn) afterFn(res); }
     };
@@ -2983,8 +2909,43 @@
   function trashSelIds_(){ return Object.keys(trashSel); }
   function initSettingsView(){
     updateOnlineUi_();
+    renderPerfBox_();
     loadTrash_();
   }
+  // ---- 速度計測（数値のみ。氏名・会社名などは出さない） ----
+  var PERF_IMG_LABEL = { thumb:'サムネ', lite:'軽量版', full:'原寸' };
+  function renderPerfBox_(){
+    var box = EL('perfBox'); if(!box) return;
+    var hms = function(t){ var d = new Date(t); return pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds()); };
+    var P = PERF, dash = '—';
+    var rows = [
+      ['boot', '起動から一覧表示まで', typeof P.bootMs === 'number' ? P.bootMs+' ms' : dash],
+      ['sync', '直近の同期', P.sync ? P.sync.ms+' ms ／ '+P.sync.items+'件 ／ '+(P.sync.full ? '全件' : '差分')+' ／ '+hms(P.sync.at) : dash],
+      ['search', '検索', P.search ? P.search.ms+' ms ／ '+P.search.hits+'件' : dash],
+      ['image', '画像取得', P.image ? P.image.ms+' ms ／ '+(PERF_IMG_LABEL[P.image.size]||P.image.size)+' ／ '+P.image.kb+' KB' : dash],
+      ['write', '保存の画面反映', P.write ? P.write.ms+' ms' : dash],
+      ['outbox', '未送信件数', String(lfOutboxCount_())],
+      ['cards', '端末内の名刺件数', lfLive().length.toLocaleString()+'件'],
+      ['rev', '端末内の rev', LF.rev == null ? dash : String(LF.rev)],
+      ['storage', '端末内データの容量', dash]
+    ];
+    box.innerHTML = rows.map(function(r){ return '<tr><td>'+esc(r[1])+'</td><td data-k="'+r[0]+'">'+esc(r[2])+'</td></tr>'; }).join('');
+    try {
+      if(navigator.storage && navigator.storage.estimate){
+        navigator.storage.estimate().then(function(e){
+          var td = box.querySelector('td[data-k="storage"]');
+          if(td && e && typeof e.usage === 'number'){ td.textContent = (e.usage/1048576).toFixed(1)+' MB ／ '+(e.quota/1048576).toFixed(0)+' MB'; }
+        }).catch(function(){});
+      }
+    } catch(e){}
+  }
+  async function perfRunSync_(full){
+    var b1 = EL('perfSyncBtn'), b2 = EL('perfFullBtn');
+    b1.disabled = true; b2.disabled = true;
+    try { await lfSync(full ? { full:true } : undefined); } finally { b1.disabled = false; b2.disabled = false; renderPerfBox_(); }
+  }
+  EL('perfSyncBtn').onclick = function(){ perfRunSync_(false); };
+  EL('perfFullBtn').onclick = function(){ perfRunSync_(true); };
   async function loadTrash_(){
     EL('trashList').innerHTML = '<div class="spin">読み込み中…</div>';
     EL('trashBar').hidden = true;
@@ -3053,9 +3014,8 @@
     var set = {}; ids.forEach(function(i){ set[i] = true; delete trashSel[i]; });
     trashItems = trashItems.filter(function(it){ return !set[it.id]; });
     renderTrash_();
-    BOOT_NEWCARDS = null;
     toast(r.data.restored + '件を復元しました');
-    eightReloadFromServer(); // 復元した名刺を一覧キャッシュへ戻す
+    lfSync(); // 復元した名刺を端末内データへ戻す
   }
   // 完全削除は「元に戻せません」を明記した2段階確認
   function openPurgeModal_(ids){
@@ -3108,8 +3068,445 @@
     hideBusy();
     closeModal();
     renderTrash_();
-    BOOT_NEWCARDS = null;
     toast((failed ? '一部失敗しました。' : '') + '完全削除 '+done+'件（履歴 '+hist+'行・人物レコード '+person+'件を削除／画像 '+files+'件をDriveのゴミ箱へ）');
+  }
+</script>
+<script>
+  // ==================== ローカルファースト: 端末内データ(IndexedDB meishi2)・同期・書き込みの入口 ====================
+  // 全カードの全項目を端末内に持ち、起動・一覧・検索・詳細・新着・集計は端末内で処理する（通信しない）。
+  // 裏で sync(差分) して反映する。純粋ロジックは lf-core.js（LFCore）。
+  // 旧 DB「meishi」(list / thumbs / scanQueue) は変更しない（thumbs と scanQueue は従来どおり使う。list は読まない・消さない）。
+  var LF_DB_NAME = 'meishi2', LF_DB_VERSION = 1, LF_SCHEMA = 1;
+  var LF = { recs:{}, rev:null, ready:false, syncing:false, again:false, lastSyncAt:0, noPersist:MOCK,
+             liveCache:null, pending:{}, stale:{}, idQueue:null, waiters:[], lastOp:null, lastFullAt:0 };
+  var PERF = {}; // 計測用（sync / search / bootMs）。STEP6 で画面に出す
+  var LF_WIPING = false;
+  var LF_ERR_MSG = {
+    bad_date:'日付を確認してください', bad_event:'イベント名を入力してください', too_long:'ニックネームは50文字以内にしてください',
+    bad_url:'https:// から始まる URL を入力してください', bad_domain:'このSNSのドメインではありません', bad_platform:'SNSの種類を確認してください',
+    missing_ids:'対象がありません'
+  };
+
+  // ---- meishi2 ----
+  var lfDbP = null;
+  function lf2Open(){
+    if(lfDbP) return lfDbP;
+    lfDbP = new Promise(function(resolve, reject){
+      if(!('indexedDB' in window)){ reject(new Error('no_indexeddb')); return; }
+      var req = indexedDB.open(LF_DB_NAME, LF_DB_VERSION);
+      req.onupgradeneeded = function(){
+        var db = req.result;
+        if(!db.objectStoreNames.contains('cards')) db.createObjectStore('cards', { keyPath:'id' });
+        if(!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
+        if(!db.objectStoreNames.contains('outbox')) db.createObjectStore('outbox', { keyPath:'n', autoIncrement:true }); // STEP4 で使う
+      };
+      req.onsuccess = function(){
+        var db = req.result;
+        db.onversionchange = function(){ db.close(); lfDbP = null; }; // deleteDatabase(失効時の全消去)を妨げない
+        resolve(db);
+      };
+      req.onerror = function(){ lfDbP = null; reject(req.error); };
+    });
+    return lfDbP;
+  }
+  function lfMeta_(){ return { schema:LF_SCHEMA, rev:LF.rev, lastSyncAt:LF.lastSyncAt, lastFullAt:LF.lastFullAt }; }
+  // cards を getAll・meta を読む。LF.recs / LF.rev に入れ、件数を返す
+  async function lfLoadLocal(){
+    LF.recs = {}; LF.rev = null; LF.liveCache = null;
+    if(LF.noPersist) return 0;
+    try {
+      var db = await lf2Open();
+      var res = await new Promise(function(resolve, reject){
+        var tx = db.transaction(['cards','meta'], 'readonly');
+        var a = tx.objectStore('cards').getAll(), m = tx.objectStore('meta').get('sync');
+        tx.oncomplete = function(){ resolve({ cards:a.result, meta:m.result }); };
+        tx.onerror = function(){ reject(tx.error); };
+      });
+      var meta = res.meta;
+      if(!meta || meta.schema !== LF_SCHEMA || meta.rev == null) return 0; // 形式が違う・同期が完了していない保存は使わない
+      res.cards.forEach(function(r){ LF.recs[r.id] = r; });
+      LF.rev = meta.rev; LF.lastSyncAt = meta.lastSyncAt || 0; LF.lastFullAt = meta.lastFullAt || 0;
+      return res.cards.length;
+    } catch(e){ LF.recs = {}; LF.rev = null; return 0; }
+  }
+  // 1トランザクションで保存。full のときは cards を clear してから put
+  function lfPersist_(putRecs, removeIds, meta, full){
+    if(LF.noPersist) return Promise.resolve();
+    return lf2Open().then(function(db){
+      return new Promise(function(resolve, reject){
+        var tx = db.transaction(['cards','meta'], 'readwrite'), st = tx.objectStore('cards');
+        if(full) st.clear();
+        (removeIds || []).forEach(function(id){ st.delete(id); });
+        (putRecs || []).forEach(function(r){ st.put(r); });
+        if(meta) tx.objectStore('meta').put(meta, 'sync');
+        tx.oncomplete = function(){ resolve(); };
+        tx.onerror = tx.onabort = function(){ reject(tx.error); };
+      });
+    }).catch(function(){});
+  }
+  // ログアウト用: cards と meta だけ消す（outbox は消さない）
+  function lf2ClearData_(){
+    LF.recs = {}; LF.rev = null; LF.liveCache = null;
+    if(LF.noPersist) return Promise.resolve();
+    return lf2Open().then(function(db){
+      return new Promise(function(resolve, reject){
+        var tx = db.transaction(['cards','meta'], 'readwrite');
+        tx.objectStore('cards').clear(); tx.objectStore('meta').clear();
+        tx.oncomplete = function(){ resolve(); };
+        tx.onerror = function(){ reject(tx.error); };
+      });
+    });
+  }
+  // 端末トークンが失効したとき: 端末内の全データを消してログイン画面へ戻す（二重実行しない）
+  function lfWipeAll_(){
+    if(LF_WIPING) return;
+    LF_WIPING = true;
+    LF.recs = {}; LF.rev = null; LF.liveCache = null; LF.ready = false;
+    try { clearImageCache(); } catch(e){}
+    var jobs = [];
+    try { lfDbP = null; } catch(e){}
+    ['meishi2', 'meishi'].forEach(function(n){
+      jobs.push(new Promise(function(resolve){
+        try {
+          var rq = indexedDB.deleteDatabase(n);
+          rq.onsuccess = rq.onerror = rq.onblocked = function(){ resolve(); };
+        } catch(e){ resolve(); }
+      }));
+    });
+    try {
+      if(window.caches && caches.keys){
+        jobs.push(caches.keys().then(function(ks){ return Promise.all(ks.map(function(k){ return caches.delete(k); })); }).catch(function(){}));
+      }
+    } catch(e){}
+    try {
+      var del = [];
+      for(var i = 0; i < localStorage.length; i++){ var k = localStorage.key(i); if(k === 'msToken' || (k && k.indexOf('ms') === 0)) del.push(k); }
+      del.forEach(function(k){ localStorage.removeItem(k); });
+    } catch(e){}
+    try { sessionStorage.clear(); } catch(e){}
+    Promise.all(jobs).then(function(){ location.reload(); }, function(){ location.reload(); });
+    setTimeout(function(){ location.reload(); }, 3000); // 念のため（deleteDatabase が詰まっても戻す）
+  }
+
+  // ---- 端末内データの参照 ----
+  function lfLive(){
+    if(LF.liveCache) return LF.liveCache;
+    var a = [];
+    Object.keys(LF.recs).forEach(function(id){ var r = LF.recs[id]; if(!r.deleted) a.push(r); });
+    a.sort(function(x, y){ return x.id < y.id ? -1 : (x.id > y.id ? 1 : 0); });
+    LF.liveCache = a;
+    return a;
+  }
+  function lfMarkReady_(){
+    LF.ready = true;
+    var w = LF.waiters; LF.waiters = [];
+    w.forEach(function(fn){ try { fn(); } catch(e){} });
+  }
+  function lfOnReady_(fn){ if(LF.ready) fn(); else LF.waiters.push(fn); }
+  function lfNowStamp_(){
+    var d = new Date();
+    return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());
+  }
+
+  // ---- 変更を画面へ反映 ----
+  // 端末内データの変更後に呼ぶ: 一覧の元データ・集計・選択肢を作り直し、一覧を（スクロール位置を保って）描き直す
+  function lfAfterChange_(){
+    LF.liveCache = null;
+    eightAllItems = lfLive().map(LFCore.listItem);
+    eightInvalidate_();
+    lfRefreshDerived_();
+    eightRefreshKeep_();
+    // 新着画面を開いていて何も選択していなければ、最新の内容に更新する
+    if(scanViewName() === 'new' && !EL('modalRoot').firstChild && typeof getCheckedIds === 'function' && getCheckedIds().length === 0){ loadNewList(); }
+  }
+  // 集計・登録件数・詳細検索の選択肢（選択中の値は保持）・イベント名・タグ候補
+  function lfRefreshDerived_(){
+    var live = lfLive(), today = todayStr();
+    applyStats(LFCore.stats(live, today));
+    initFilters(LFCore.filters(live));
+    EVENT_NAMES = LFCore.eventNames(live).items;
+    renderEventDatalist(); renderEvChips();
+    mergeTagCandidates(LFCore.tags(live, QUICK_TAGS).items);
+  }
+
+  // ---- 同期 ----
+  // opts: {full:true} / {ids:[...]} / 無し。実行中なら again を立てて戻り、終わったらもう1回だけ回す
+  async function lfSync(opts){
+    opts = opts || {};
+    if(LF.syncing){
+      if(opts.ids) LF.idQueue = (LF.idQueue || []).concat(opts.ids);
+      LF.again = true;
+      return false;
+    }
+    if(!MOCK && navigator.onLine === false) return false;
+    LF.syncing = true;
+    var ok = false;
+    try { ok = await lfSyncRun_(opts); } catch(e){ ok = false; }
+    LF.syncing = false;
+    try { if(scanViewName() === 'settings') renderPerfBox_(); } catch(e){}
+    if(LF.again){
+      LF.again = false;
+      var q = LF.idQueue; LF.idQueue = null;
+      lfSync(q ? { ids:q } : {});
+    }
+    return ok;
+  }
+  async function lfSyncRun_(opts){
+    if(opts.ids){
+      var okIds = await lfSyncOnce_(opts);
+      if(okIds){ opts.ids.forEach(function(id){ delete LF.stale[id]; }); }
+      return okIds;
+    }
+    // 書き込みの取り消し待ち（失敗して戻せていない id）があれば先に取り直す
+    if(!opts.ids && !opts.full){
+      var st = Object.keys(LF.stale);
+      if(st.length){
+        var sub = await lfSyncOnce_({ ids:st.slice(0, 500) });
+        if(sub){ st.slice(0, 500).forEach(function(id){ delete LF.stale[id]; }); }
+      }
+    }
+    return lfSyncOnce_(opts);
+  }
+  async function lfSyncOnce_(opts){
+    var t0 = performance.now();
+    var body;
+    if(opts.ids) body = { ids:opts.ids.slice(0, 500) };
+    else if(opts.full || LF.rev == null) body = { full:true };
+    else body = { rev:LF.rev };
+    var r = await api('sync', body, { silent:true, timeoutMs:120000 });
+    if(!r) return false;
+    if(r.error === 'auth'){ doLogout(); return false; }
+    if(!r.ok || !r.data) return false;
+    var d = r.data, items = d.items || [], now = Date.now();
+    if(typeof d.draftCount === 'number' && typeof scanSetDraftCount === 'function'){ scanSetDraftCount(d.draftCount); }
+    LF.lastSyncAt = now;
+    if(!d.changed){
+      lfPersist_([], [], lfMeta_());
+      return true;
+    }
+    var put = [], remove = [];
+    var keep = function(id){ return LF.pending[id] > 0; }; // 送信中の書き込みがある id は、そちらの完了後の sync で取り込む
+    if(d.partial){
+      items.forEach(function(it){ if(keep(it.id)) return; var rec = LFCore.expandRec(it); LF.recs[it.id] = rec; put.push(rec); });
+      (d.deletedIds || []).concat(d.missingIds || []).forEach(function(id){ if(keep(id)) return; delete LF.recs[id]; remove.push(id); });
+      lfPersist_(put, remove, lfMeta_());
+    } else if(d.full){
+      var kept = {};
+      Object.keys(LF.pending).forEach(function(id){ if(LF.pending[id] > 0 && LF.recs[id]) kept[id] = LF.recs[id]; });
+      var recs = {};
+      items.forEach(function(it){ var rec = LFCore.expandRec(it); recs[rec.id] = rec; });
+      Object.keys(kept).forEach(function(id){ recs[id] = kept[id]; });
+      LF.recs = recs; LF.rev = d.rev; LF.lastFullAt = now;
+      lfPersist_(Object.keys(recs).map(function(id){ return recs[id]; }), [], lfMeta_(), true);
+    } else {
+      items.forEach(function(it){ if(keep(it.id)) return; var rec = LFCore.expandRec(it); LF.recs[it.id] = rec; put.push(rec); });
+      (d.deletedIds || []).forEach(function(id){ if(keep(id)) return; delete LF.recs[id]; remove.push(id); });
+      LF.rev = d.rev;
+      lfPersist_(put, remove, lfMeta_());
+    }
+    PERF.sync = { ms: Math.round(performance.now() - t0), items: items.length, full: !!d.full, at: now };
+    lfAfterChange_();
+    return true;
+  }
+  var lfSyncTimer = null;
+  function lfSyncSoon_(){ clearTimeout(lfSyncTimer); lfSyncTimer = setTimeout(function(){ lfSync(); }, 1500); }
+  window.addEventListener('online', function(){ lfSync(); });
+  document.addEventListener('visibilitychange', function(){
+    if(document.visibilityState === 'visible' && LF.ready && Date.now() - LF.lastSyncAt >= 60000){ lfSync(); }
+  });
+
+  // ---- 書き込みの入口・送信待ち行列（outbox） ----
+  // 1操作 = {n, opId, action, body, ids, label, createdAt, attempts, nextTry, state:'waiting'|'sending'|'failed', lastError}
+  // lfWrite は端末内へ即時反映して outbox に積むところまでを同期で行い、送信は lfKick_ が裏で順に行う（同時に1件・同じ名刺の順序を守る）。
+  // LF.pending[id] = outbox に載っている操作の件数（その名刺は sync で上書きしない）。
+  LF.outbox = []; LF.sending = false; LF.backoffScale = 1; LF.kickTimer = null; LF.outboxSeq = 1;
+  var LF_REJECT = ['not_found', 'deleted', 'missing_id', 'missing_ids', 'bad_date', 'bad_event', 'bad_platform', 'bad_url', 'bad_domain', 'too_long', 'missing_required', 'unknown_action'];
+  var LF_MAX_ATTEMPTS = 5;
+  function lfOutboxCount_(){ return LF.outbox.length; }
+  try { Object.defineProperty(PERF, 'outbox', { get: lfOutboxCount_, enumerable: true }); } catch(e){}
+
+  function lfOutboxPut_(op){
+    if(LF.noPersist) return Promise.resolve();
+    return lf2Open().then(function(db){ return new Promise(function(resolve){
+      var tx = db.transaction('outbox', 'readwrite'); tx.objectStore('outbox').put(op);
+      tx.oncomplete = tx.onerror = tx.onabort = function(){ resolve(); };
+    }); }).catch(function(){});
+  }
+  function lfOutboxDel_(n){
+    if(LF.noPersist) return Promise.resolve();
+    return lf2Open().then(function(db){ return new Promise(function(resolve){
+      var tx = db.transaction('outbox', 'readwrite'); tx.objectStore('outbox').delete(n);
+      tx.oncomplete = tx.onerror = tx.onabort = function(){ resolve(); };
+    }); }).catch(function(){});
+  }
+  // 起動時: IndexedDB から読み込む。sending は waiting に戻し、waiting は即再送できるようにする。LF.pending を作り直す
+  async function lfLoadOutbox_(){
+    LF.outbox = []; LF.pending = {};
+    if(LF.noPersist) return;
+    try {
+      var db = await lf2Open();
+      var all = await new Promise(function(resolve, reject){
+        var tx = db.transaction('outbox', 'readonly'), rq = tx.objectStore('outbox').getAll();
+        tx.oncomplete = function(){ resolve(rq.result || []); }; tx.onerror = function(){ reject(tx.error); };
+      });
+      all.sort(function(a, b){ return a.n - b.n; });
+      all.forEach(function(op){
+        if(op.state === 'sending') op.state = 'waiting';
+        if(op.state === 'waiting') op.nextTry = 0;
+        LF.outbox.push(op);
+        op.ids.forEach(function(id){ LF.pending[id] = (LF.pending[id] || 0) + 1; });
+        LF.outboxSeq = Math.max(LF.outboxSeq, op.n + 1);
+      });
+    } catch(e){}
+  }
+  function lfPendingRelease_(ids){
+    ids.forEach(function(id){ LF.pending[id] = Math.max(0, (LF.pending[id] || 0) - 1); if(!LF.pending[id]) delete LF.pending[id]; });
+  }
+  function lfOutboxRemove_(op){
+    var i = LF.outbox.indexOf(op);
+    if(i >= 0) LF.outbox.splice(i, 1);
+    lfPendingRelease_(op.ids);
+    lfOutboxDel_(op.n);
+  }
+
+  // ---- 表示（ヘッダーのピルと未送信一覧モーダル） ----
+  function lfOutboxStateText_(op){
+    if(op.state === 'failed') return '送信できませんでした';
+    if(op.state === 'sending') return '送信中';
+    return op.attempts > 0 ? '再送待ち' : '送信待ち';
+  }
+  function lfOutboxUi_(){
+    var pill = EL('syncPill'); if(!pill) return;
+    var n = LF.outbox.length, failed = LF.outbox.filter(function(o){ return o.state === 'failed'; }).length;
+    pill.hidden = n === 0;
+    pill.classList.toggle('err', failed > 0);
+    if(failed) pill.textContent = '要確認 ' + failed;
+    else pill.textContent = (navigator.onLine === false && !MOCK ? '送信待ち ' : '同期中 ') + n;
+    if(EL('obList')){ if(n === 0) closeModal(); else lfOutboxModalRender_(); }
+  }
+  function lfOutboxModalRender_(){
+    var box = EL('obList'); if(!box) return;
+    var failed = LF.outbox.filter(function(o){ return o.state === 'failed'; });
+    box.innerHTML = LF.outbox.map(function(op){
+      return '<div class="obrow'+(op.state==='failed'?' failed':'')+'" data-n="'+op.n+'"><div class="oblabel">'+esc(op.label||op.action)+'</div>'
+        + '<div class="obstate">'+esc(lfOutboxStateText_(op))+(op.lastError?'（'+esc(op.lastError)+'）':'')+'</div>'
+        + (op.state==='failed' ? '<div class="obbtns"><button type="button" data-ob="retry" data-n="'+op.n+'">再試行</button><button type="button" data-ob="cancel" data-n="'+op.n+'">取り消す</button></div>' : '')
+        + '</div>';
+    }).join('') + (failed.length > 1 ? '<div class="formsave" style="padding:10px 0 0;"><button type="button" data-ob="retryAll">すべて再試行</button></div>' : '');
+  }
+  function lfOutboxOpen_(){
+    openModal('<div class="modaltitle">未送信の変更</div><div id="obList"></div><div class="formsave" style="padding:12px 0 0;"><button type="button" id="obClose">閉じる</button></div>');
+    EL('obClose').onclick = closeModal;
+    EL('obList').addEventListener('click', function(e){
+      var b = e.target.closest && e.target.closest('button[data-ob]'); if(!b) return;
+      var act = b.getAttribute('data-ob'), n = parseInt(b.getAttribute('data-n'), 10);
+      if(act === 'retryAll'){ LF.outbox.slice().forEach(function(o){ if(o.state === 'failed') lfRetryOp_(o); }); }
+      else {
+        var op = LF.outbox.filter(function(o){ return o.n === n; })[0]; if(!op) return;
+        if(act === 'retry') lfRetryOp_(op); else if(act === 'cancel') lfCancelOp_(op);
+      }
+      lfOutboxUi_(); lfKick_();
+    });
+    lfOutboxModalRender_();
+  }
+  function lfRetryOp_(op){ op.attempts = 0; op.state = 'waiting'; op.nextTry = 0; op.lastError = ''; lfOutboxPut_(op); }
+  // 取り消す: 端末内の変更を捨ててサーバーの値に戻す
+  function lfCancelOp_(op){
+    lfOutboxRemove_(op);
+    op.ids.forEach(function(id){ LF.stale[id] = true; });
+    lfSync({ ids:op.ids });
+  }
+  document.addEventListener('click', function(e){ if(e.target && e.target.id === 'syncPill' && LF.outbox.length){ lfOutboxOpen_(); } });
+
+  // ---- 送信 ----
+  function lfKick_(){
+    clearTimeout(LF.kickTimer);
+    if(LF.sending) return;
+    if(!MOCK && navigator.onLine === false) return;
+    var now = Date.now(), blocked = {}, next = null, soon = 0;
+    for(var i = 0; i < LF.outbox.length; i++){
+      var op = LF.outbox[i];
+      var conflict = op.ids.some(function(id){ return blocked[id]; });
+      if(op.state === 'waiting' && op.nextTry <= now && !conflict){ next = op; break; }
+      // 今は送れない操作: 同じ名刺への後続の操作は先に送らない
+      op.ids.forEach(function(id){ blocked[id] = true; });
+      if(op.state === 'waiting' && op.nextTry > now && (!soon || op.nextTry < soon)) soon = op.nextTry;
+    }
+    if(next){ lfSendOp_(next); return; }
+    if(soon){ LF.kickTimer = setTimeout(lfKick_, Math.max(50, soon - now)); }
+  }
+  async function lfSendOp_(op){
+    LF.sending = true; op.state = 'sending'; lfOutboxPut_(op); lfOutboxUi_();
+    var r = null, thrown = false;
+    try { r = await api(op.action, Object.assign({ opId:op.opId }, op.body), { silent:true, timeoutMs:60000 }); } catch(e){ thrown = true; }
+    LF.sending = false;
+    if(LF_WIPING) return;
+    if(!thrown && r && r.ok){
+      lfOutboxRemove_(op);
+      lfOutboxUi_();
+      if(!LF.outbox.length) lfSyncSoon_(); // 行列が空になったらサーバーの確定値を取り込む
+      lfKick_();
+      return;
+    }
+    if(!thrown && r && r.error === 'auth'){ op.state = 'waiting'; lfOutboxPut_(op); lfOutboxUi_(); doLogout(); return; } // 行列は残す
+    if(!thrown && r && r.ok === false && LF_REJECT.indexOf(r.error) >= 0){
+      // サーバーが拒否: その操作を取り消して端末内の変更をサーバーの値に戻す
+      var drop = [op];
+      if(r.error === 'not_found' || r.error === 'deleted'){
+        var set = {}; op.ids.forEach(function(id){ set[id] = true; });
+        LF.outbox.forEach(function(o){ if(o !== op && o.ids.length && o.ids.every(function(id){ return set[id]; })) drop.push(o); });
+      }
+      var ids = {};
+      drop.forEach(function(o){ o.ids.forEach(function(id){ ids[id] = true; }); lfOutboxRemove_(o); });
+      var reason = (r.error === 'deleted' || r.error === 'not_found') ? '名刺が削除されています' : (LF_ERR_MSG[r.error] || 'サーバーで受け付けられませんでした');
+      toast('「' + (op.label || op.action) + '」は反映できなかったため元に戻しました（' + reason + '）');
+      var idList = Object.keys(ids);
+      idList.forEach(function(id){ LF.stale[id] = true; });
+      lfOutboxUi_();
+      lfSync({ ids:idList });
+      lfKick_();
+      return;
+    }
+    // 一時的な失敗: 回数を数えて自動再送（5回で failed にして画面に出す）
+    op.attempts++;
+    op.lastError = (thrown || !r) ? '通信できませんでした' : 'サーバーエラー: ' + (r.error || '応答が不正です');
+    if(op.attempts >= LF_MAX_ATTEMPTS){
+      op.state = 'failed';
+      toast('送信できない変更があります（右上の「要確認」から再試行できます）');
+    } else {
+      op.state = 'waiting';
+      op.nextTry = Date.now() + sqBackoffMs(op.attempts) * LF.backoffScale;
+    }
+    lfOutboxPut_(op); lfOutboxUi_(); lfKick_();
+  }
+  window.addEventListener('online', function(){ LF.outbox.forEach(function(o){ if(o.state === 'waiting') o.nextTry = 0; }); lfOutboxUi_(); lfKick_(); });
+  window.addEventListener('offline', lfOutboxUi_);
+  document.addEventListener('visibilitychange', function(){ if(document.visibilityState === 'visible'){ lfOutboxUi_(); lfKick_(); } });
+
+  // 端末内へ即時反映してから送信待ち行列に積む。戻り値: 反映できたら true（バリデーションNG・対象なしは false でトースト）
+  // ここまで（反映・保存・描き直し・行列への追加）は同期的に終え、通信は待たない。
+  function lfWrite(action, body, label){
+    var t0 = performance.now();
+    var bad = LFCore.validateOp(action, body);
+    if(bad){ toast(LF_ERR_MSG[bad] || '入力内容を確認してください'); return false; }
+    var res = LFCore.applyOp(LF.recs, action, body, lfNowStamp_());
+    LF.liveCache = null;
+    LF.lastOp = res;
+    if(res.error){ toast(res.error === 'not_found' ? '対象の名刺が見つかりません' : (LF_ERR_MSG[res.error] || '保存できませんでした')); return false; }
+    if(!res.ids.length && action !== 'restoreCards') return true; // 変更なし（重複など）。送信しない
+    var changedRecs = res.ids.map(function(id){ return LF.recs[id]; }).filter(Boolean);
+    lfPersist_(changedRecs, [], lfMeta_());
+    lfAfterChange_();
+    var ids = (action === 'restoreCards' ? body.ids : res.ids).slice();
+    var op = { n:LF.outboxSeq++, opId:scanUuid(), action:action, body:JSON.parse(JSON.stringify(body)), ids:ids, label:label || action,
+               createdAt:lfNowStamp_(), attempts:0, nextTry:0, state:'waiting', lastError:'' };
+    LF.outbox.push(op);
+    ids.forEach(function(id){ LF.pending[id] = (LF.pending[id] || 0) + 1; });
+    lfOutboxPut_(op);
+    lfOutboxUi_();
+    PERF.write = { ms: Math.round((performance.now() - t0) * 10) / 10, action:action, at:Date.now() };
+    lfKick_();
+    return true;
   }
 </script>
 <script>
@@ -3672,8 +4069,7 @@
     if(r && r.ok && r.data && r.data.needsConfirm){ scanShowDup(d, r.data.candidates || []); return; }
     if(r && r.ok && r.data && r.data.cardId){
       scanDraftSaved(d);
-      BOOT_NEWCARDS = null;
-      eightReloadFromServer();
+      lfSync(); // 登録した名刺を端末内データへ取り込む
       toast('登録しました');
       location.replace(scanDraftList.length || SQ.items.length ? '#tray' : '#home');
       return;
@@ -3765,7 +4161,7 @@
       return { ok:true, data:{ draftId:d4.draftId, cardId:d4.cardId } };
     }
     var res = _mockHandleBase(action, body);
-    if(action === 'bootstrap' && res && res.data){ res.data.draftCount = pend().length; }
+    if((action === 'bootstrap' || action === 'sync') && res && res.data){ res.data.draftCount = pend().length; }
     return res;
   };
 </script>
