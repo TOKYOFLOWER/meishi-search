@@ -4,7 +4,8 @@
 var fs = require('fs');
 var path = require('path');
 
-function createGasEnv(data) {
+function createGasEnv(data, opts) {
+  opts = opts || {};
   var pad = function (n) { return (n < 10 ? '0' : '') + n; };
   var Utilities = {
     formatDate: function (d, tz, fmt) {
@@ -44,6 +45,10 @@ function createGasEnv(data) {
       };
     }
     s.getName = function () { return s.name; };
+    s.maxCols = opts.maxCols != null ? opts.maxCols : null; s.insertCalls = [];
+    s.getMaxColumns = function () { return s.maxCols != null ? s.maxCols : Math.max(26, s.getLastColumn()); };
+    s.insertColumnsAfter = function (n, k) { s.insertCalls.push([n, k]); s.maxCols = n + k; };
+    s.copyTo = function () { var cp = makeSheet('copy'); cp.data = s.data.map(function (r) { return r.slice(); }); cp.setName = function (n) { cp.name = n; sheets[n] = cp; return cp; }; return cp; };
     s.getLastRow = function () { return s.data.length; };
     s.getLastColumn = function () { return s.data.reduce(function (m, r) { return Math.max(m, r.length); }, 0); };
     s.getMaxRows = function () { return Math.max(s.data.length, 1000); };
@@ -59,7 +64,7 @@ function createGasEnv(data) {
   var SpreadsheetApp = { openById: function () { return ss; }, flush: function () {} };
   var src = fs.readFileSync(path.join(__dirname, '..', 'src', 'Code.js'), 'utf8');
   var api = new Function('SpreadsheetApp', 'Utilities', 'Logger', 'LockService', 'PropertiesService', 'CacheService', 'DriveApp', 'UrlFetchApp', 'ContentService', 'ScriptApp',
-    src + '\nreturn { computeStats_, getNewCards_, getFilters, getTags_, getEventNames_, getPerson_, searchCards, searchText_, sync_, bulkContactPreview_, resolveBulkTargets_, snsSearchLinks_ };');
+    src + '\nreturn { computeStats_, getNewCards_, getFilters, getTags_, getEventNames_, getPerson_, searchCards, searchText_, sync_, savePersonToSheet_, bulkContactPreview_, resolveBulkTargets_, snsSearchLinks_ };');
   var g = api(SpreadsheetApp, Utilities, Logger, LockService, PropertiesService, CacheService, {}, {}, {}, {});
   return { g: g, sheets: sheets, props: props };
 }

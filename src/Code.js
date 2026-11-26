@@ -2266,6 +2266,8 @@ function ensureSyncCols_(sh) {
     var add = [];
     if (c[UPDATED_COL] === undefined) add.push(UPDATED_COL);
     if (c[REV_COL] === undefined) add.push(REV_COL); // 両方無ければ updatedAt, syncRev の順で隣り合う
+    var needCols = header.length + add.length - sh.getMaxColumns();
+    if (needCols > 0) sh.insertColumnsAfter(sh.getMaxColumns(), needCols); // グリッド外への書き込みで例外にならないように
     sh.getRange(1, header.length + 1, 1, add.length).setValues([add]);
     if (add.indexOf(UPDATED_COL) >= 0) {
       sh.getRange(1, header.length + add.indexOf(UPDATED_COL) + 1, Math.max(sh.getMaxRows(), 2), 1).setNumberFormat('@');

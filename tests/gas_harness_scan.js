@@ -46,6 +46,9 @@ function makeSheet(name) {
   s.getDataRange = () => range(1, 1, Math.max(s.data.length, 1), s.getLastColumn() || 1);
   s.getRange = (r, c, nr, nc) => range(r, c, nr === undefined ? 1 : nr, nc === undefined ? 1 : nc);
   s.deleteRow = (r) => { s.data.splice(r - 1, 1); };
+  s.maxCols = null; s.insertCalls = [];
+  s.getMaxColumns = () => (s.maxCols != null ? s.maxCols : Math.max(26, s.getLastColumn()));
+  s.insertColumnsAfter = (n, k) => { s.insertCalls.push([n, k]); s.maxCols = n + k; };
   s.getName = () => s.name; s.getRangeList = () => ({ setNumberFormat() { return this; } });
   s.copyTo = () => { const cp = makeSheet('copy'); cp.data = s.data.map((r) => r.slice()); cp.setName = (n) => { cp.name = n; sheets[n] = cp; return cp; }; return cp; };
   return s;

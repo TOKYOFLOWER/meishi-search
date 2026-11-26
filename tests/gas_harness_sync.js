@@ -90,6 +90,9 @@ function makeSS() {
         setNumberFormat(f) { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) s.fmt[(r + i) + ',' + (c + j)] = f; return this; }
       };
     }
+    s.maxCols = null; s.insertCalls = [];
+    s.getMaxColumns = () => (s.maxCols != null ? s.maxCols : Math.max(26, s.getLastColumn()));
+    s.insertColumnsAfter = (n, k) => { s.insertCalls.push([n, k]); s.maxCols = n + k; };
     s.getName = () => s.name;
     s.getLastRow = () => s.data.length;
     s.getLastColumn = () => s.data.reduce((m, r) => Math.max(m, r.length), 0);
@@ -234,12 +237,14 @@ check('形式: histories の空項目は省略', it1.histories[0].memo === undef
 /* ===== 2. 最初の書き込み前は何も追加されない / 列追加時のバックアップ ===== */
 check('書き込み前: 名刺DB に updatedAt/syncRev 列は無く、バックアップシートも無い（sync は読み取り専用）', CARD_HEADER.indexOf('syncRev') < 0 && db.data[0].indexOf('syncRev') < 0 && bakNames().length === 0, J(db.data[0].slice(-3)));
 const snapRows = db.data.length, snapHeaderLen = db.data[0].length;
+db.maxCols = snapHeaderLen; // グリッドの列数がヘッダ幅ちょうどのシート
 r = api2({ action: 'savePerson', id: 'M00010', crm: { memo: 'first' } });
 check('最初の書き込み(savePerson)が成功', r.ok === true, J(r));
 check('列追加の前にバックアップシート（名刺DB_bak_yyyyMMddHHmm）が作られる', bakNames().length === 1 && /^名刺DB_bak_\d{12}$/.test(bakNames()[0]), J(Object.keys(sheets)));
 const bak = sheets[bakNames()[0]];
 check('バックアップは列追加前の内容（updatedAt/syncRev 列なし・全行）', bak.data[0].length === snapHeaderLen && bak.data[0].indexOf('syncRev') < 0 && bak.data.length === snapRows, J([bak.data[0].length, snapHeaderLen, bak.data.length, snapRows]));
 check('名刺DB に updatedAt, syncRev が隣り合って末尾に追加される・updatedAt 列は \'@\' 書式', db.data[0][snapHeaderLen] === 'updatedAt' && db.data[0][snapHeaderLen + 1] === 'syncRev' && db.fmt['2,' + (snapHeaderLen + 1)] === '@', J(db.data[0].slice(snapHeaderLen)));
+check('グリッドの列数がヘッダ幅ちょうどでも列追加が成功し、insertColumnsAfter(列数, 2) が呼ばれる', J(db.insertCalls) === J([[snapHeaderLen, 2]]) && db.data[0][snapHeaderLen] === 'updatedAt' && db.data[0][snapHeaderLen + 1] === 'syncRev', J(db.insertCalls));
 check('SYNC_BAK_SHEET プロパティにバックアップ名が記録される', props.SYNC_BAK_SHEET === bakNames()[0], props.SYNC_BAK_SHEET);
 check('書いた行だけ updatedAt/syncRev が入る（M00010 のみ・rev=1）', db.data[10][snapHeaderLen + 1] === 1 && /^\d{4}-\d{2}-\d{2} \d\d:\d\d:\d\d$/.test(db.data[10][snapHeaderLen]) && !db.data[11][snapHeaderLen + 1] && curRev() === 1, J([db.data[10].slice(snapHeaderLen), curRev()]));
 check('rev 確定前に flush される', flushCalls >= 1, flushCalls);
@@ -249,6 +254,16 @@ r = api2({ action: 'updateNickname', id: 'M00011', nickname: 'ニック2' });
 check('2回目以降の書き込みでバックアップは増えない・列も増えない', r.ok && bakNames().length === bakN && db.data[0].length === snapHeaderLen + 2, J([bakNames(), db.data[0].length]));
 const sc = g.setupSyncColumns();
 check('setupSyncColumns: 追加済みなら added:false でバックアップを作らない', sc.added === false && sc.updatedAtCol === snapHeaderLen + 1 && sc.syncRevCol === snapHeaderLen + 2 && bakNames().length === bakN, J(sc));
+
+// 列に余裕があるシートでは insertColumnsAfter を呼ばない（別シナリオ）
+{
+  const stub = require('./gas_stub.js'), fxx = require('./lf_fixture.js');
+  const tight = stub.createGasEnv(fxx.recordsToSheets(fxx.genRecords(20)), { maxCols: fxx.CARD_HEADER.length });
+  const roomy = stub.createGasEnv(fxx.recordsToSheets(fxx.genRecords(20)), { maxCols: fxx.CARD_HEADER.length + 10 });
+  const r1 = tight.g.savePersonToSheet_({ id: 'M00001', crm: { memo: 'x' } }), r2 = roomy.g.savePersonToSheet_({ id: 'M00001', crm: { memo: 'x' } });
+  check('列に余裕が無いシートでは insertColumnsAfter が呼ばれ、列追加と保存が成功する', r1.ok && J(tight.sheets['名刺DB'].insertCalls) === J([[fxx.CARD_HEADER.length, 2]]), J([r1, tight.sheets['名刺DB'].insertCalls]));
+  check('列に余裕があるときは insertColumnsAfter を呼ばない（列は追加される）', r2.ok && roomy.sheets['名刺DB'].insertCalls.length === 0 && roomy.sheets['名刺DB'].data[0].indexOf('syncRev') >= 0, J(roomy.sheets['名刺DB'].insertCalls));
+}
 
 /* ===== 3. 変更なし sync は 名刺DB・人物管理・接触履歴を読まない ===== */
 let rv = curRev();
