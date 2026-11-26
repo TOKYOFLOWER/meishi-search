@@ -43,6 +43,8 @@
   .syncpill{margin-right:6px;} .syncpill[hidden]{display:none;} .syncpill.err{background:#b5552f; border-color:#b5552f;}
   .obrow{padding:8px 0; border-bottom:1px solid var(--line);} .obrow.failed .obstate{color:#b5552f;} .obstate{font-size:12px; color:var(--muted);}
   .obbtns{display:flex; gap:8px; margin-top:6px;}
+  .perftbl{width:100%; border-collapse:collapse; font-size:13px; background:#fff;} .perftbl td{padding:7px 16px; border-bottom:1px solid var(--line);} .perftbl td:last-child{text-align:right; font-variant-numeric:tabular-nums;}
+  .perfbtns{display:flex; gap:10px; padding:12px 16px;}
   .panel{padding:12px 16px; background:#fff; border-bottom:1px solid var(--line);}
   .kw{width:100%; padding:12px 14px; font-size:16px; border:1px solid var(--line);
       border-radius:12px; background:var(--paper); outline:none;}
@@ -690,6 +692,13 @@
 
   <!-- 設定 -->
   <section data-view="settings" id="view-settings" hidden>
+    <div class="heading">速度計測</div>
+    <div class="trashnote">この端末での動作の数値です（個人情報は含みません）。</div>
+    <table class="perftbl" id="perfBox"></table>
+    <div class="perfbtns">
+      <button type="button" id="perfSyncBtn">今すぐ同期</button>
+      <button type="button" id="perfFullBtn">全件を取り直す</button>
+    </div>
     <div class="heading">ゴミ箱</div>
     <div class="trashnote">削除した名刺はここから復元できます。「完全削除」するとスプレッドシートの名刺・人物・接触履歴の行が消えます（名刺画像は Drive のゴミ箱に移り、30日間は Drive から復元できます）。</div>
     <div class="trashhint" id="trashHint"></div>
@@ -2900,8 +2909,43 @@
   function trashSelIds_(){ return Object.keys(trashSel); }
   function initSettingsView(){
     updateOnlineUi_();
+    renderPerfBox_();
     loadTrash_();
   }
+  // ---- 速度計測（数値のみ。氏名・会社名などは出さない） ----
+  var PERF_IMG_LABEL = { thumb:'サムネ', lite:'軽量版', full:'原寸' };
+  function renderPerfBox_(){
+    var box = EL('perfBox'); if(!box) return;
+    var hms = function(t){ var d = new Date(t); return pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds()); };
+    var P = PERF, dash = '—';
+    var rows = [
+      ['boot', '起動から一覧表示まで', typeof P.bootMs === 'number' ? P.bootMs+' ms' : dash],
+      ['sync', '直近の同期', P.sync ? P.sync.ms+' ms ／ '+P.sync.items+'件 ／ '+(P.sync.full ? '全件' : '差分')+' ／ '+hms(P.sync.at) : dash],
+      ['search', '検索', P.search ? P.search.ms+' ms ／ '+P.search.hits+'件' : dash],
+      ['image', '画像取得', P.image ? P.image.ms+' ms ／ '+(PERF_IMG_LABEL[P.image.size]||P.image.size)+' ／ '+P.image.kb+' KB' : dash],
+      ['write', '保存の画面反映', P.write ? P.write.ms+' ms' : dash],
+      ['outbox', '未送信件数', String(lfOutboxCount_())],
+      ['cards', '端末内の名刺件数', lfLive().length.toLocaleString()+'件'],
+      ['rev', '端末内の rev', LF.rev == null ? dash : String(LF.rev)],
+      ['storage', '端末内データの容量', dash]
+    ];
+    box.innerHTML = rows.map(function(r){ return '<tr><td>'+esc(r[1])+'</td><td data-k="'+r[0]+'">'+esc(r[2])+'</td></tr>'; }).join('');
+    try {
+      if(navigator.storage && navigator.storage.estimate){
+        navigator.storage.estimate().then(function(e){
+          var td = box.querySelector('td[data-k="storage"]');
+          if(td && e && typeof e.usage === 'number'){ td.textContent = (e.usage/1048576).toFixed(1)+' MB ／ '+(e.quota/1048576).toFixed(0)+' MB'; }
+        }).catch(function(){});
+      }
+    } catch(e){}
+  }
+  async function perfRunSync_(full){
+    var b1 = EL('perfSyncBtn'), b2 = EL('perfFullBtn');
+    b1.disabled = true; b2.disabled = true;
+    try { await lfSync(full ? { full:true } : undefined); } finally { b1.disabled = false; b2.disabled = false; renderPerfBox_(); }
+  }
+  EL('perfSyncBtn').onclick = function(){ perfRunSync_(false); };
+  EL('perfFullBtn').onclick = function(){ perfRunSync_(true); };
   async function loadTrash_(){
     EL('trashList').innerHTML = '<div class="spin">読み込み中…</div>';
     EL('trashBar').hidden = true;
@@ -3199,6 +3243,7 @@
     var ok = false;
     try { ok = await lfSyncRun_(opts); } catch(e){ ok = false; }
     LF.syncing = false;
+    try { if(scanViewName() === 'settings') renderPerfBox_(); } catch(e){}
     if(LF.again){
       LF.again = false;
       var q = LF.idQueue; LF.idQueue = null;
