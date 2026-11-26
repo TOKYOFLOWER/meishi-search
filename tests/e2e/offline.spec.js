@@ -177,14 +177,14 @@ function seedToken(context) {
     check('保存中の全画面オーバーレイは出ない', overlayHidden === true, overlayHidden);
     await sleep(500);
     check('サーバー側にも反映され、端末内と一致', mock.st.recs.M00008.crm.memo === 'E2E更新メモ' && (await page.evaluate(function () { return LF.recs.M00008.crm.memo; })) === 'E2E更新メモ', mock.st.recs.M00008.crm.memo);
-    // 失敗 → 元に戻す
+    // 失敗しても端末内の値は残り、送信待ち行列に載って自動再送される（元に戻すのはサーバーが拒否したときだけ）
     mock.st.failWrites = true;
-    await page.evaluate(function () { return lfWrite('savePerson', { id: 'M00008', crm: { memo: '失敗するメモ' } }, 'e2e-fail'); });
-    check('失敗する保存も端末内へは即時反映される', (await page.evaluate(function () { return LF.recs.M00008.crm.memo; })) === '失敗するメモ', '');
-    await waitFor(function () { return page.evaluate(function () { return document.getElementById('toast').textContent.indexOf('保存できませんでした。元に戻しました') >= 0; }); }, 10000, '失敗トースト');
-    await waitFor(function () { return page.evaluate(function () { return LF.recs.M00008.crm.memo === 'E2E更新メモ'; }); }, 10000, 'サーバーの値に戻る');
-    check('送信失敗: トーストを出し、サーバーの値(ids 指定の sync)に戻す', mock.st.log.some(function (x) { return x.action === 'sync' && Array.isArray(x.body.ids) && x.body.ids.indexOf('M00008') >= 0; }), '');
+    await page.evaluate(function () { LF.backoffScale = 0.02; return lfWrite('savePerson', { id: 'M00008', crm: { memo: '失敗するメモ' } }, 'e2e-fail'); });
+    check('送信が失敗しても端末内の値は即時反映のまま残り、行列に載る', (await page.evaluate(function () { return LF.recs.M00008.crm.memo + '|' + LF.outbox.length; })) === '失敗するメモ|1', '');
+    await waitFor(function () { return page.evaluate(function () { return LF.outbox.length === 1 && LF.outbox[0].attempts >= 1; }); }, 10000, '再送待ち');
     mock.st.failWrites = false;
+    await waitFor(function () { return page.evaluate(function () { return LF.outbox.length === 0; }); }, 10000, '自動再送で空');
+    check('復旧すると自動再送されサーバーにも反映される', mock.st.recs.M00008.crm.memo === '失敗するメモ', mock.st.recs.M00008.crm.memo);
     // 削除 → 元に戻す
     await page.evaluate(function () { location.hash = '#home'; });
     await page.evaluate(function () { return lfWrite('deleteCards', { ids: ['M00009'] }, 'del'); });

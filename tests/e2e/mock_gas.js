@@ -48,7 +48,7 @@ function toSync(rec) {
 }
 
 function createMock(n) {
-  var st = { rev: 0, fullRev: 0, recs: {}, deleted: {}, trashAt: {}, failWrites: false, revoked: false, log: [], token: 'e2e-token' };
+  var st = { rev: 0, fullRev: 0, recs: {}, deleted: {}, trashAt: {}, failWrites: false, alwaysFail: false, failNext: 0, reject: null, applied: [], revoked: false, log: [], token: 'e2e-token' };
   fx.genRecords(n || 4000).forEach(function (srv) { st.recs[srv.id] = LF.expandRec(srv); });
   var now = function () { var d = new Date(), p = function (x) { return (x < 10 ? '0' : '') + x; }; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()); };
   var WRITE = ['savePerson', 'updateNickname', 'markOrganized', 'addContact', 'snsSave', 'snsRemove', 'snsMarkChecked', 'bulkContactApply', 'deleteCards', 'restoreCards'];
@@ -80,8 +80,11 @@ function createMock(n) {
       return { ok: true, data: { changed: true, full: full, rev: st.rev, items: its, deletedIds: dels, draftCount: 0 } };
     }
     if (WRITE.indexOf(a) >= 0) {
-      if (st.failWrites) return { ok: false, error: 'server_error' };
+      if (st.failWrites || st.alwaysFail) return { ok: false, error: 'server_error' };
+      if (st.failNext > 0) { st.failNext--; return { ok: false, error: 'server_error' }; }
+      if (st.reject && st.reject[a]) return { ok: false, error: st.reject[a] };
       if (body.opId && opDone[body.opId]) return Object.assign({}, opDone[body.opId], { replayed: true });
+      if (body.opId) st.applied.push({ opId: body.opId, action: a, body: body });
       var res = LF.applyOp(st.recs, a, body, now());
       var out;
       if (res.error) out = { ok: false, error: res.error };

@@ -40,6 +40,9 @@
   .htitle b{font-size:17px;} .total{font-size:12px; opacity:.75;}
   .logout{background:transparent; border:1px solid rgba(255,255,255,.4); color:#fff;
           font-size:12px; padding:6px 10px; border-radius:8px;}
+  .syncpill{margin-right:6px;} .syncpill[hidden]{display:none;} .syncpill.err{background:#b5552f; border-color:#b5552f;}
+  .obrow{padding:8px 0; border-bottom:1px solid var(--line);} .obrow.failed .obstate{color:#b5552f;} .obstate{font-size:12px; color:var(--muted);}
+  .obbtns{display:flex; gap:8px; margin-top:6px;}
   .panel{padding:12px 16px; background:#fff; border-bottom:1px solid var(--line);}
   .kw{width:100%; padding:12px 14px; font-size:16px; border:1px solid var(--line);
       border-radius:12px; background:var(--paper); outline:none;}
@@ -504,7 +507,7 @@
       <button class="backbtn" id="backBtn" hidden aria-label="戻る">←</button>
       <b id="headerTitle">名刺検索</b><span class="total" id="total"></span>
     </div>
-    <div class="hbtns"><button class="logout" id="settingsBtn">設定</button><button class="logout" id="logout">ログアウト</button></div>
+    <div class="hbtns"><button type="button" class="logout syncpill" id="syncPill" hidden></button><button class="logout" id="settingsBtn">設定</button><button class="logout" id="logout">ログアウト</button></div>
   </header>
 
   <!-- ホーム（検索） -->
@@ -2738,15 +2741,18 @@
     eightSetHeaderVars();
     var n = 0;
     try { n = await lfLoadLocal(); } catch(e){}
+    var obLoaded = lfLoadOutbox_(); // 未送信の操作（pending を作り直す）。sync の前に済ませる
     if(n > 0){
       lfAfterChange_();
       eightSetHeaderVars();
       PERF.bootMs = Math.round(performance.now()); // ページ読み込み開始から一覧表示まで
       lfMarkReady_();
-      lfSync(); // 裏で差分同期
+      await obLoaded; lfOutboxUi_();
+      lfKick_(); lfSync(); // 未送信の再送と、裏で差分同期
       return;
     }
     EL('eightList').innerHTML = '<div class="eightspin">読み込み中…</div>';
+    await obLoaded; lfOutboxUi_();
     showBusy('初回データを取得中…');
     var ok = false;
     try { ok = await lfSync({ full:true }); } finally { hideBusy(); }
@@ -3195,10 +3201,178 @@
     if(document.visibilityState === 'visible' && LF.ready && Date.now() - LF.lastSyncAt >= 60000){ lfSync(); }
   });
 
-  // ---- 書き込みの入口 ----
-  // 端末内へ即時反映してから送信する。戻り値: 反映できたら true（バリデーションNG・対象なしは false でトースト）
-  // STEP3: 端末内へ即時反映 → 裏で1回送信(silent) → 失敗時はトースト＋サーバーの値に戻す（STEP4 でこの中身を送信待ち行列に差し替える）
+  // ---- 書き込みの入口・送信待ち行列（outbox） ----
+  // 1操作 = {n, opId, action, body, ids, label, createdAt, attempts, nextTry, state:'waiting'|'sending'|'failed', lastError}
+  // lfWrite は端末内へ即時反映して outbox に積むところまでを同期で行い、送信は lfKick_ が裏で順に行う（同時に1件・同じ名刺の順序を守る）。
+  // LF.pending[id] = outbox に載っている操作の件数（その名刺は sync で上書きしない）。
+  LF.outbox = []; LF.sending = false; LF.backoffScale = 1; LF.kickTimer = null; LF.outboxSeq = 1;
+  var LF_REJECT = ['not_found', 'deleted', 'missing_id', 'missing_ids', 'bad_date', 'bad_event', 'bad_platform', 'bad_url', 'bad_domain', 'too_long', 'missing_required', 'unknown_action'];
+  var LF_MAX_ATTEMPTS = 5;
+  function lfOutboxCount_(){ return LF.outbox.length; }
+  try { Object.defineProperty(PERF, 'outbox', { get: lfOutboxCount_, enumerable: true }); } catch(e){}
+
+  function lfOutboxPut_(op){
+    if(LF.noPersist) return Promise.resolve();
+    return lf2Open().then(function(db){ return new Promise(function(resolve){
+      var tx = db.transaction('outbox', 'readwrite'); tx.objectStore('outbox').put(op);
+      tx.oncomplete = tx.onerror = tx.onabort = function(){ resolve(); };
+    }); }).catch(function(){});
+  }
+  function lfOutboxDel_(n){
+    if(LF.noPersist) return Promise.resolve();
+    return lf2Open().then(function(db){ return new Promise(function(resolve){
+      var tx = db.transaction('outbox', 'readwrite'); tx.objectStore('outbox').delete(n);
+      tx.oncomplete = tx.onerror = tx.onabort = function(){ resolve(); };
+    }); }).catch(function(){});
+  }
+  // 起動時: IndexedDB から読み込む。sending は waiting に戻し、waiting は即再送できるようにする。LF.pending を作り直す
+  async function lfLoadOutbox_(){
+    LF.outbox = []; LF.pending = {};
+    if(LF.noPersist) return;
+    try {
+      var db = await lf2Open();
+      var all = await new Promise(function(resolve, reject){
+        var tx = db.transaction('outbox', 'readonly'), rq = tx.objectStore('outbox').getAll();
+        tx.oncomplete = function(){ resolve(rq.result || []); }; tx.onerror = function(){ reject(tx.error); };
+      });
+      all.sort(function(a, b){ return a.n - b.n; });
+      all.forEach(function(op){
+        if(op.state === 'sending') op.state = 'waiting';
+        if(op.state === 'waiting') op.nextTry = 0;
+        LF.outbox.push(op);
+        op.ids.forEach(function(id){ LF.pending[id] = (LF.pending[id] || 0) + 1; });
+        LF.outboxSeq = Math.max(LF.outboxSeq, op.n + 1);
+      });
+    } catch(e){}
+  }
+  function lfPendingRelease_(ids){
+    ids.forEach(function(id){ LF.pending[id] = Math.max(0, (LF.pending[id] || 0) - 1); if(!LF.pending[id]) delete LF.pending[id]; });
+  }
+  function lfOutboxRemove_(op){
+    var i = LF.outbox.indexOf(op);
+    if(i >= 0) LF.outbox.splice(i, 1);
+    lfPendingRelease_(op.ids);
+    lfOutboxDel_(op.n);
+  }
+
+  // ---- 表示（ヘッダーのピルと未送信一覧モーダル） ----
+  function lfOutboxStateText_(op){
+    if(op.state === 'failed') return '送信できませんでした';
+    if(op.state === 'sending') return '送信中';
+    return op.attempts > 0 ? '再送待ち' : '送信待ち';
+  }
+  function lfOutboxUi_(){
+    var pill = EL('syncPill'); if(!pill) return;
+    var n = LF.outbox.length, failed = LF.outbox.filter(function(o){ return o.state === 'failed'; }).length;
+    pill.hidden = n === 0;
+    pill.classList.toggle('err', failed > 0);
+    if(failed) pill.textContent = '要確認 ' + failed;
+    else pill.textContent = (navigator.onLine === false && !MOCK ? '送信待ち ' : '同期中 ') + n;
+    if(EL('obList')){ if(n === 0) closeModal(); else lfOutboxModalRender_(); }
+  }
+  function lfOutboxModalRender_(){
+    var box = EL('obList'); if(!box) return;
+    var failed = LF.outbox.filter(function(o){ return o.state === 'failed'; });
+    box.innerHTML = LF.outbox.map(function(op){
+      return '<div class="obrow'+(op.state==='failed'?' failed':'')+'" data-n="'+op.n+'"><div class="oblabel">'+esc(op.label||op.action)+'</div>'
+        + '<div class="obstate">'+esc(lfOutboxStateText_(op))+(op.lastError?'（'+esc(op.lastError)+'）':'')+'</div>'
+        + (op.state==='failed' ? '<div class="obbtns"><button type="button" data-ob="retry" data-n="'+op.n+'">再試行</button><button type="button" data-ob="cancel" data-n="'+op.n+'">取り消す</button></div>' : '')
+        + '</div>';
+    }).join('') + (failed.length > 1 ? '<div class="formsave" style="padding:10px 0 0;"><button type="button" data-ob="retryAll">すべて再試行</button></div>' : '');
+  }
+  function lfOutboxOpen_(){
+    openModal('<div class="modaltitle">未送信の変更</div><div id="obList"></div><div class="formsave" style="padding:12px 0 0;"><button type="button" id="obClose">閉じる</button></div>');
+    EL('obClose').onclick = closeModal;
+    EL('obList').addEventListener('click', function(e){
+      var b = e.target.closest && e.target.closest('button[data-ob]'); if(!b) return;
+      var act = b.getAttribute('data-ob'), n = parseInt(b.getAttribute('data-n'), 10);
+      if(act === 'retryAll'){ LF.outbox.slice().forEach(function(o){ if(o.state === 'failed') lfRetryOp_(o); }); }
+      else {
+        var op = LF.outbox.filter(function(o){ return o.n === n; })[0]; if(!op) return;
+        if(act === 'retry') lfRetryOp_(op); else if(act === 'cancel') lfCancelOp_(op);
+      }
+      lfOutboxUi_(); lfKick_();
+    });
+    lfOutboxModalRender_();
+  }
+  function lfRetryOp_(op){ op.attempts = 0; op.state = 'waiting'; op.nextTry = 0; op.lastError = ''; lfOutboxPut_(op); }
+  // 取り消す: 端末内の変更を捨ててサーバーの値に戻す
+  function lfCancelOp_(op){
+    lfOutboxRemove_(op);
+    op.ids.forEach(function(id){ LF.stale[id] = true; });
+    lfSync({ ids:op.ids });
+  }
+  document.addEventListener('click', function(e){ if(e.target && e.target.id === 'syncPill' && LF.outbox.length){ lfOutboxOpen_(); } });
+
+  // ---- 送信 ----
+  function lfKick_(){
+    clearTimeout(LF.kickTimer);
+    if(LF.sending) return;
+    if(!MOCK && navigator.onLine === false) return;
+    var now = Date.now(), blocked = {}, next = null, soon = 0;
+    for(var i = 0; i < LF.outbox.length; i++){
+      var op = LF.outbox[i];
+      var conflict = op.ids.some(function(id){ return blocked[id]; });
+      if(op.state === 'waiting' && op.nextTry <= now && !conflict){ next = op; break; }
+      // 今は送れない操作: 同じ名刺への後続の操作は先に送らない
+      op.ids.forEach(function(id){ blocked[id] = true; });
+      if(op.state === 'waiting' && op.nextTry > now && (!soon || op.nextTry < soon)) soon = op.nextTry;
+    }
+    if(next){ lfSendOp_(next); return; }
+    if(soon){ LF.kickTimer = setTimeout(lfKick_, Math.max(50, soon - now)); }
+  }
+  async function lfSendOp_(op){
+    LF.sending = true; op.state = 'sending'; lfOutboxPut_(op); lfOutboxUi_();
+    var r = null, thrown = false;
+    try { r = await api(op.action, Object.assign({ opId:op.opId }, op.body), { silent:true, timeoutMs:60000 }); } catch(e){ thrown = true; }
+    LF.sending = false;
+    if(LF_WIPING) return;
+    if(!thrown && r && r.ok){
+      lfOutboxRemove_(op);
+      lfOutboxUi_();
+      if(!LF.outbox.length) lfSyncSoon_(); // 行列が空になったらサーバーの確定値を取り込む
+      lfKick_();
+      return;
+    }
+    if(!thrown && r && r.error === 'auth'){ op.state = 'waiting'; lfOutboxPut_(op); lfOutboxUi_(); doLogout(); return; } // 行列は残す
+    if(!thrown && r && r.ok === false && LF_REJECT.indexOf(r.error) >= 0){
+      // サーバーが拒否: その操作を取り消して端末内の変更をサーバーの値に戻す
+      var drop = [op];
+      if(r.error === 'not_found' || r.error === 'deleted'){
+        var set = {}; op.ids.forEach(function(id){ set[id] = true; });
+        LF.outbox.forEach(function(o){ if(o !== op && o.ids.length && o.ids.every(function(id){ return set[id]; })) drop.push(o); });
+      }
+      var ids = {};
+      drop.forEach(function(o){ o.ids.forEach(function(id){ ids[id] = true; }); lfOutboxRemove_(o); });
+      var reason = (r.error === 'deleted' || r.error === 'not_found') ? '名刺が削除されています' : (LF_ERR_MSG[r.error] || 'サーバーで受け付けられませんでした');
+      toast('「' + (op.label || op.action) + '」は反映できなかったため元に戻しました（' + reason + '）');
+      var idList = Object.keys(ids);
+      idList.forEach(function(id){ LF.stale[id] = true; });
+      lfOutboxUi_();
+      lfSync({ ids:idList });
+      lfKick_();
+      return;
+    }
+    // 一時的な失敗: 回数を数えて自動再送（5回で failed にして画面に出す）
+    op.attempts++;
+    op.lastError = (thrown || !r) ? '通信できませんでした' : 'サーバーエラー: ' + (r.error || '応答が不正です');
+    if(op.attempts >= LF_MAX_ATTEMPTS){
+      op.state = 'failed';
+      toast('送信できない変更があります（右上の「要確認」から再試行できます）');
+    } else {
+      op.state = 'waiting';
+      op.nextTry = Date.now() + sqBackoffMs(op.attempts) * LF.backoffScale;
+    }
+    lfOutboxPut_(op); lfOutboxUi_(); lfKick_();
+  }
+  window.addEventListener('online', function(){ LF.outbox.forEach(function(o){ if(o.state === 'waiting') o.nextTry = 0; }); lfOutboxUi_(); lfKick_(); });
+  window.addEventListener('offline', lfOutboxUi_);
+  document.addEventListener('visibilitychange', function(){ if(document.visibilityState === 'visible'){ lfOutboxUi_(); lfKick_(); } });
+
+  // 端末内へ即時反映してから送信待ち行列に積む。戻り値: 反映できたら true（バリデーションNG・対象なしは false でトースト）
+  // ここまで（反映・保存・描き直し・行列への追加）は同期的に終え、通信は待たない。
   function lfWrite(action, body, label){
+    var t0 = performance.now();
     var bad = LFCore.validateOp(action, body);
     if(bad){ toast(LF_ERR_MSG[bad] || '入力内容を確認してください'); return false; }
     var res = LFCore.applyOp(LF.recs, action, body, lfNowStamp_());
@@ -3209,22 +3383,15 @@
     var changedRecs = res.ids.map(function(id){ return LF.recs[id]; }).filter(Boolean);
     lfPersist_(changedRecs, [], lfMeta_());
     lfAfterChange_();
-    var ids = res.ids.slice();
+    var ids = (action === 'restoreCards' ? body.ids : res.ids).slice();
+    var op = { n:LF.outboxSeq++, opId:scanUuid(), action:action, body:JSON.parse(JSON.stringify(body)), ids:ids, label:label || action,
+               createdAt:lfNowStamp_(), attempts:0, nextTry:0, state:'waiting', lastError:'' };
+    LF.outbox.push(op);
     ids.forEach(function(id){ LF.pending[id] = (LF.pending[id] || 0) + 1; });
-    var release = function(){ ids.forEach(function(id){ LF.pending[id] = Math.max(0, (LF.pending[id] || 0) - 1); if(!LF.pending[id]) delete LF.pending[id]; }); };
-    var fail = function(){
-      release();
-      toast('保存できませんでした。元に戻しました');
-      var target = (action === 'restoreCards' ? body.ids : ids);
-      target.forEach(function(id){ LF.stale[id] = true; });
-      lfSync({ ids:target });
-    };
-    var opId = scanUuid();
-    api(action, Object.assign({ opId:opId }, body), { silent:true, timeoutMs:60000 }).then(function(r){
-      if(r && r.ok){ release(); lfSyncSoon_(); return; }
-      if(r && r.error === 'auth'){ release(); doLogout(); return; }
-      fail();
-    }, fail);
+    lfOutboxPut_(op);
+    lfOutboxUi_();
+    PERF.write = { ms: Math.round((performance.now() - t0) * 10) / 10, action:action, at:Date.now() };
+    lfKick_();
     return true;
   }
 </script>
