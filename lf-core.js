@@ -111,6 +111,7 @@
       var o = { contactDate: str(h.contactDate), eventName: str(h.eventName), contactType: str(h.contactType), memo: str(h.memo),
         followUp: !!h.followUp, followDate: str(h.followDate), createdAt: str(h.createdAt) };
       o.label = formatContactLabel(o.eventName, o.contactDate);
+      if (h.id) o.id = str(h.id); // 接触履歴の行 id（サーバーが採番済みのものだけ。無ければ match の組で特定する）
       return o;
     });
     rec.th = str(srv.th);
@@ -385,6 +386,11 @@
     }
     if (action === 'updateNickname') return normalizeNickname(body.nickname) === null ? 'too_long' : null;
     if (action === 'addContact') return isoDate(body.contactDate) ? null : 'bad_date';
+    if (action === 'updateHistory') {
+      if (!str(body.contactId || body.id).trim()) return 'missing_id';
+      return histFields(body.fields).error || null;
+    }
+    if (action === 'updateExchange') return isoDate(body.exchanged) ? null : 'bad_date';
     if (action === 'snsSave') {
       var platform = str(body.platform).trim(), url = str(body.url).trim();
       if (LF.SNS_PLATFORM_COL[platform] === undefined) return 'bad_platform';
@@ -404,6 +410,33 @@
     }
     if (action === 'deleteCards' || action === 'restoreCards') {
       return Array.isArray(body.ids) && body.ids.length ? null : 'missing_ids';
+    }
+    return null;
+  }
+  // updateHistory の fields の検証・正規化（サーバーの updateHistory_ と同じ規則）。{error} か {upd}
+  var HIST_EVENT_MAX = 100, HIST_TYPE_MAX = 50, HIST_MEMO_MAX = 2000;
+  function histFields(f) {
+    if (!f || typeof f !== 'object') return { error: 'no_fields' };
+    var has = function (k) { return Object.prototype.hasOwnProperty.call(f, k); };
+    var upd = {}, v;
+    if (has('contactDate')) { v = isoDate(f.contactDate); if (!v) return { error: 'bad_date' }; upd.contactDate = v; }
+    if (has('eventName')) { v = str(f.eventName).trim(); if (v.length > HIST_EVENT_MAX) return { error: 'too_long' }; upd.eventName = v; }
+    if (has('contactType')) { v = str(f.contactType).trim() || 'その他'; if (v.length > HIST_TYPE_MAX) return { error: 'too_long' }; upd.contactType = v; }
+    if (has('memo')) { v = str(f.memo).trim(); if (v.length > HIST_MEMO_MAX) return { error: 'too_long' }; upd.memo = v; }
+    if (has('followUp')) upd.followUp = !!f.followUp;
+    if (has('followDate')) { v = f.followDate ? isoDate(f.followDate) : ''; if (f.followDate && !v) return { error: 'bad_date' }; upd.followDate = v; }
+    if (!Object.keys(upd).length) return { error: 'no_fields' };
+    return { upd: upd };
+  }
+  // 対象の履歴（rec.histories の要素）。hid 一致 → 無ければ match の組（contactDate + eventName + contactType + createdAt）。サーバーと同じ
+  function findHistory(rec, hid, match) {
+    var i, hs = rec.histories;
+    if (hid) { for (i = 0; i < hs.length; i++) { if (hs[i].id === hid) return hs[i]; } }
+    if (!match || typeof match !== 'object') return null;
+    var md = isoDate(match.contactDate) || str(match.contactDate);
+    for (i = 0; i < hs.length; i++) {
+      var h = hs[i];
+      if (h.contactDate === md && h.eventName === str(match.eventName) && h.contactType === str(match.contactType) && h.createdAt === str(match.createdAt)) return h;
     }
     return null;
   }
@@ -470,6 +503,31 @@
         followDate: body.followDate ? isoDate(body.followDate) : '', createdAt: now, label: formatContactLabel(ev, iso) });
       sortHistories(rec);
       touch(rec); return { ids: changed, label: formatContactLabel(ev, iso) };
+    }
+    if (action === 'updateHistory') {
+      id = str(body.contactId || body.id).trim(); rec = one(id);
+      if (!rec) return { ids: [], error: 'not_found' };
+      var hf = histFields(body.fields);
+      if (hf.error) return { ids: [], error: hf.error };
+      var h0 = findHistory(rec, str(body.hid).trim(), body.match);
+      if (!h0) return { ids: [], error: 'history_not_found' };
+      var origDate = h0.contactDate, origType = h0.contactType;
+      Object.keys(hf.upd).forEach(function (k) { h0[k] = hf.upd[k]; });
+      h0.label = formatContactLabel(h0.eventName, h0.contactDate);
+      var exchangedUpdated = false;
+      if (body.alsoExchanged && hf.upd.contactDate && hf.upd.contactDate !== origDate && origType === '名刺交換' && origDate && isoDate(rec.card.exchanged) === origDate) {
+        rec.card.exchanged = hf.upd.contactDate; exchangedUpdated = true;
+      }
+      sortHistories(rec);
+      touch(rec); return { ids: changed, exchangedUpdated: exchangedUpdated };
+    }
+    if (action === 'updateExchange') {
+      id = str(body.id).trim(); rec = one(id);
+      if (!rec) return { ids: [], error: 'not_found' };
+      var xiso = isoDate(body.exchanged);
+      if (!xiso) return { ids: [], error: 'bad_date' };
+      rec.card.exchanged = xiso;
+      touch(rec); return { ids: changed };
     }
     if (action === 'bulkContactApply') {
       var diso = isoDate(body.date), dev = str(body.eventName).trim();
