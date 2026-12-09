@@ -69,3 +69,13 @@ def test_decode_qr_file_uses_loader(tmp_path):
     loader = lambda path: [Image.open(path).convert("RGB")]  # noqa: E731
     assert qr_reader.decode_qr_file(p, loader) == [LINE_URL]
     assert qr_reader.decode_qr_file(p, lambda path: (_ for _ in ()).throw(OSError("x"))) == []
+
+
+def test_large_image_is_downscaled_and_generators_are_accepted():
+    big = on_card(make_qr("https://example.com/big", box=14), size=(5000, 3500), pos=(3200, 1500))
+
+    def gen():
+        yield big
+        yield make_qr("https://example.com/second")
+
+    assert qr_reader.decode_qr_images(gen()) == ["https://example.com/big", "https://example.com/second"]

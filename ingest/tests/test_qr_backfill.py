@@ -63,6 +63,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(ingest, "OUT_DIR", tmp_path / "out")
     monkeypatch.setattr(ingest, "BACKUP_DIR", tmp_path / "backup")
     monkeypatch.setattr(ingest, "AI_CACHE_PATH", tmp_path / "out" / "qr_ai_cache.json")
+    monkeypatch.setattr(ingest, "QR_CACHE_PATH", tmp_path / "out" / "qr_ai_cache.jsonl")
     monkeypatch.setattr(ingest, "QR_BATCH_SIZE", 1)
     cfg = ingest.Config(gas_url="https://example.com/exec", app_user="", app_pass="", watch_dir=watch, model="dummy", ingest_key="k")
     items = [
@@ -153,8 +154,8 @@ def test_ai_result_is_cached_between_runs(env):
     assert client.calls == 2  # c1, c2
     run_capturing(ingest.run_qr_backfill, client, env.cfg, False)
     assert client.calls == 2  # dry-run → 本実行で再呼出しなし
-    cache = json.loads((env.tmp / "out" / "qr_ai_cache.json").read_text(encoding="utf-8"))
-    assert len(cache) == 2 and all(len(k) == 64 for k in cache)
+    lines = [json.loads(l) for l in (env.tmp / "out" / "qr_ai_cache.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(lines) == 2 and all(len(r["sha256"]) == 64 and "result" in r and "qr" in r for r in lines)
 
 
 def test_nothing_found_is_skipped_not_sent(env):
@@ -211,3 +212,41 @@ def test_new_ingest_without_qr_is_unchanged_and_tool_has_new_keys(env, monkeypat
     props = ingest.CARD_TOOL["input_schema"]["properties"]
     assert all(k in props for k in ("line", "instagram", "x", "facebook", "otherUrls"))
     assert "otherUrls" in ingest.SYSTEM_PROMPT and "印刷されたSNS" in ingest.SYSTEM_PROMPT
+
+
+def test_limit_processes_only_first_n_with_local_file(env):
+    client = FakeClient({"instagram": IG_URL})
+    ok, text = run_capturing(ingest.run_qr_backfill, client, env.cfg, True, limit=1)
+    assert ok and client.calls == 1
+    sent = [pl for a, pl in env.calls if a == "fillContactLinks"]
+    assert len(sent) == 1 and [i["id"] for i in sent[0]["items"]] == ["M1"]
+    assert "処理 1件" in text
+
+
+def test_resume_uses_cache_without_opening_images_or_claude(env, monkeypatch):
+    client = FakeClient({"instagram": IG_URL})
+    run_capturing(ingest.run_qr_backfill, client, env.cfg, True)
+    assert client.calls == 2
+
+    def boom(*a, **k):
+        raise AssertionError("キャッシュ済みなのに画像を開いた/Claudeを呼んだ")
+
+    monkeypatch.setattr(ingest, "_iter_card_page_images", boom)
+    monkeypatch.setattr(ingest, "_load_card_page_images", boom)
+    ok, text = run_capturing(ingest.run_qr_backfill, client, env.cfg, False)
+    assert ok and client.calls == 2
+    assert "キャッシュ済み 2件" in text
+    assert [d for d, _ in fills(env.calls) if d is False]  # 本実行の書込みは行われる
+
+
+def test_legacy_json_cache_is_inherited_and_kept(env):
+    sha = ingest.sha256_of_file(env.cfg.watch_dir / "done" / "202609" / "c1.png")
+    legacy = {k: "" for k in ingest.SNS_KEYS}
+    ingest.AI_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ingest.AI_CACHE_PATH.write_text(json.dumps({sha: legacy}), encoding="utf-8")
+    client = FakeClient({"instagram": IG_URL})
+    ok, _ = run_capturing(ingest.run_qr_backfill, client, env.cfg, True)
+    assert ok and client.calls == 1  # c1 は旧キャッシュ済み(Claude不要)、c2 だけ呼ぶ
+    assert ingest.AI_CACHE_PATH.exists()  # 旧ファイルは消さない
+    recs = {json.loads(l)["sha256"]: json.loads(l) for l in ingest.QR_CACHE_PATH.read_text(encoding="utf-8").splitlines()}
+    assert recs[sha]["qr"] == [LINE_URL]  # QR結果を追記して以後は画像を開かない
