@@ -508,11 +508,13 @@
     ['instagram', ['instagram.com']],
     ['x', ['x.com', 'twitter.com']],
     ['facebook', ['facebook.com', 'fb.com', 'fb.me']],
-    ['other', ['youtube.com', 'youtu.be', 'tiktok.com', 'linkedin.com', 'threads.net', 'threads.com', 'pinterest.com', 'note.com', 'ameblo.jp', 'lit.link', 'linktr.ee']]
+    ['youtube', ['youtube.com', 'youtu.be']],
+    ['linkedin', ['linkedin.com']],
+    ['other', ['tiktok.com', 'threads.net', 'threads.com', 'pinterest.com', 'note.com', 'ameblo.jp', 'lit.link', 'linktr.ee']]
   ];
-  var QR_SLOT_LABEL = { line: 'LINE', instagram: 'Instagram', x: 'X', facebook: 'Facebook', hp: 'HP', other: 'その他URL', email: 'メール', tel: '電話', mobile: '電話' };
-  var QR_SLOT_ORDER = ['line', 'instagram', 'x', 'facebook', 'hp', 'other', 'email', 'tel', 'mobile'];
-  var QR_CARD_KEY = { line: 'line', instagram: 'instagram', x: 'x', facebook: 'facebook', hp: 'url', other: 'otherUrls', email: 'email', tel: 'tel', mobile: 'mobile' };
+  var QR_SLOT_LABEL = { line: 'LINE', instagram: 'Instagram', x: 'X', facebook: 'Facebook', youtube: 'YouTube', linkedin: 'LinkedIn', hp: 'HP', other: 'その他URL', email: 'メール', tel: '電話', mobile: '電話' };
+  var QR_SLOT_ORDER = ['line', 'instagram', 'x', 'facebook', 'youtube', 'linkedin', 'hp', 'other', 'email', 'tel', 'mobile'];
+  var QR_CARD_KEY = { line: 'line', instagram: 'instagram', x: 'x', facebook: 'facebook', youtube: 'otherUrls', linkedin: 'otherUrls', hp: 'url', other: 'otherUrls', email: 'email', tel: 'tel', mobile: 'mobile' };
 
   function qrStr(v) { return v == null ? '' : String(v); }
   function qrNormalizeUrl(s) {
@@ -630,7 +632,7 @@
     var urlSame = function (a, b) { return qrUrlKey(a) === qrUrlKey(b); };
     (found.urls || []).forEach(function (u) {
       var kind = qrClassifyUrl(u);
-      if (kind === 'line' || kind === 'instagram' || kind === 'x' || kind === 'facebook') putSingle(kind, u, urlSame);
+      if (kind === 'line' || kind === 'instagram' || kind === 'x' || kind === 'facebook' || kind === 'youtube' || kind === 'linkedin') putSingle(kind, u, urlSame);
       else if (kind === 'web') {
         var cur = updates.hp || ex.hp;
         if (!cur) updates.hp = u; else if (!urlSame(cur, u)) putOther(u);
@@ -665,8 +667,8 @@
     QR_SLOT_ORDER.forEach(function (slot) {
       if (qr.updates[slot] === undefined) return;
       var nv = qr.updates[slot], key = QR_CARD_KEY[slot], cur = qrStr(card[key]).trim();
-      if (slot === 'other') {
-        var list = qrLines(cur), seen = {};
+      if (slot === 'other' || slot === 'youtube' || slot === 'linkedin') {   // 専用キーが無いので otherUrls へ（取込側で再分類される）
+        var list = qrLines(out[key]), seen = {};
         list.forEach(function (l) { seen[qrUrlKey(l)] = 1; });
         qrLines(nv).forEach(function (l) { if (!seen[qrUrlKey(l)]) { seen[qrUrlKey(l)] = 1; list.push(l); } });
         out[key] = list.join('\n');

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import gc
 import hashlib
 import io
 import json
@@ -343,6 +344,41 @@ def _prepare_pil_image(img: Image.Image) -> Image.Image:
     if img.mode != "RGB":
         img = img.convert("RGB")
     return img
+
+
+def _iter_card_page_images(path: Path):
+    """_load_card_page_images と同じページ(画像は1枚、PDFは最大2ページ)を、1枚ずつ読んで返すジェネレータ。
+
+    呼び出し側が1枚ごとに破棄できるよう、全ページを同時にメモリへ載せない(メモリ対策)。
+    PDFはページごとにファイルを開閉する。
+    """
+    ext = path.suffix.lower()
+    if ext in (".jpg", ".jpeg", ".png"):
+        with Image.open(path) as im:
+            if ext in (".jpg", ".jpeg"):
+                try:
+                    im.draft("RGB", (2400, 2400))  # JPEGは縮小デコード(QR読取は長辺2000pxまでで足りる)
+                except Exception:
+                    pass
+            im.load()
+            page = _prepare_pil_image(im)
+        yield page
+        return
+    if ext == ".pdf":
+        if pymupdf is None:
+            raise RuntimeError("pymupdfが未インストールのためPDFから画像を生成できません")
+        zoom = CARD_IMAGE_PDF_DPI / 72.0
+        with pymupdf.open(str(path)) as doc:
+            n_pages = min(2, doc.page_count)
+        for page_index in range(n_pages):
+            with pymupdf.open(str(path)) as doc:
+                pix = doc.load_page(page_index).get_pixmap(matrix=pymupdf.Matrix(zoom, zoom))
+                mode = "RGBA" if pix.alpha else "RGB"
+                pil_img = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
+                del pix
+            yield _prepare_pil_image(pil_img)
+        return
+    raise ValueError(f"未対応の拡張子です: {ext}")
 
 
 def _load_card_page_images(path: Path) -> list[Image.Image]:
@@ -849,7 +885,7 @@ def release_lock(lock_path: Path = LOCK_PATH) -> None:
 def read_qr_payloads(path: Path) -> list[str]:
     """名刺ファイル(表裏/PDFの全ページ)のQRを読む。失敗しても空リスト(取込は止めない)。"""
     try:
-        return qr_reader.decode_qr_file(path, _load_card_page_images)
+        return qr_reader.decode_qr_file(path, _iter_card_page_images)
     except Exception:
         return []
 
@@ -1236,7 +1272,8 @@ def run_backfill(cfg: Config, dry_run: bool) -> bool:
 
 OUT_DIR = SCRIPT_DIR / "out"
 BACKUP_DIR = SCRIPT_DIR / "backup"
-AI_CACHE_PATH = OUT_DIR / "qr_ai_cache.json"
+AI_CACHE_PATH = OUT_DIR / "qr_ai_cache.json"            # 旧形式(読み込みのみ。消さない)
+QR_CACHE_PATH = OUT_DIR / "qr_ai_cache.jsonl"          # 現行: 1行1件 {sha256, result(AI), qr(payload一覧)}。追記・後勝ち
 QR_BATCH_SIZE = 30
 
 SNS_TOOL_NAME = "record_sns"
@@ -1269,34 +1306,52 @@ SNS_TOOL = {
 SNS_USER_PROMPT = "この名刺（画像またはPDF）に印刷されたSNSアカウント・URL・メールだけを抽出してください。"
 
 
-def _load_ai_cache() -> dict[str, Any]:
+def _load_ai_cache() -> dict[str, dict[str, Any]]:
+    """sha256 → {"result": AI結果 or None, "qr": payload一覧 or None}。旧 json を先に、jsonl を後に(後勝ち)読む。"""
+    cache: dict[str, dict[str, Any]] = {}
     try:
-        data = json.loads(AI_CACHE_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
+        legacy = json.loads(AI_CACHE_PATH.read_text(encoding="utf-8"))
+        if isinstance(legacy, dict):
+            for sha, res in legacy.items():
+                if isinstance(res, dict):
+                    cache[str(sha)] = {"result": res, "qr": None}
     except (OSError, ValueError):
-        return {}
+        pass
+    try:
+        with open(QR_CACHE_PATH, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue  # 途中で切れた行などは無視
+                if isinstance(rec, dict) and rec.get("sha256"):
+                    cache[str(rec["sha256"])] = {"result": rec.get("result"), "qr": rec.get("qr")}
+    except OSError:
+        pass
+    return cache
 
 
-def _save_ai_cache(cache: dict[str, Any]) -> None:
+def _append_ai_cache(sha: str, entry: dict[str, Any]) -> None:
+    """1件ずつ追記する(全件の書き直しをしない。件数が増えても1件の処理は一定)。"""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    AI_CACHE_PATH.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+    with open(QR_CACHE_PATH, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"sha256": sha, "result": entry.get("result"), "qr": entry.get("qr")}, ensure_ascii=False) + "\n")
+        fh.flush()
 
 
-def extract_sns_ai(client: anthropic.Anthropic, model: str, path: Path, cache: dict[str, Any]) -> dict[str, str]:
-    """SNSだけをClaudeで読む。元ファイルの sha256 をキーに ingest/out/qr_ai_cache.json へキャッシュする。"""
-    key = sha256_of_file(path)
-    if key in cache and isinstance(cache[key], dict):
-        return {k: str(cache[key].get(k) or "") for k in SNS_KEYS}
-    result = call_claude_with_retry(
-        client, model, build_content_block(path),
-        system=SNS_SYSTEM_PROMPT, tool=SNS_TOOL, user_prompt=SNS_USER_PROMPT,
-    )
+def extract_sns_ai(client: anthropic.Anthropic, model: str, path: Path) -> dict[str, str]:
+    """SNSだけをClaudeで読む。送信用のcontent block(base64)は呼び出し後すぐ破棄する。"""
+    block = build_content_block(path)
+    try:
+        result = call_claude_with_retry(
+            client, model, block,
+            system=SNS_SYSTEM_PROMPT, tool=SNS_TOOL, user_prompt=SNS_USER_PROMPT,
+        )
+    finally:
+        del block
     if not isinstance(result, dict):
         result = {}
-    out = {k: str(result.get(k) or "").strip() for k in SNS_KEYS}
-    cache[key] = out
-    _save_ai_cache(cache)
-    return out
+    return {k: str(result.get(k) or "").strip() for k in SNS_KEYS}
 
 
 def _found_from_sources(payloads: list[str], ai: dict[str, str]) -> dict[str, list[str]]:
@@ -1341,7 +1396,7 @@ def _backfill_rows(contact_id: str, source_file: str, qr_count: int, ai_count: i
     return rows
 
 
-def run_qr_backfill(client: anthropic.Anthropic, cfg: Config, dry_run: bool) -> bool:
+def run_qr_backfill(client: anthropic.Anthropic, cfg: Config, dry_run: bool, limit: Optional[int] = None) -> bool:
     """登録済み名刺の元ファイルからQR・SNSを読み、GASの fillContactLinks で空欄だけ埋める。戻り値: 失敗0件ならTrue。"""
     import csv
 
@@ -1362,20 +1417,41 @@ def run_qr_backfill(client: anthropic.Anthropic, cfg: Config, dry_run: bool) -> 
     cache = _load_ai_cache()
     work: list[dict[str, Any]] = []  # {contactId, sourceFile, qr, ai, found}
     empty_ids: list[dict[str, Any]] = []
+    targets: list[tuple[dict[str, Any], Path]] = []
     for item in items:
-        contact_id = str(item.get("contactId", ""))
-        source_file = str(item.get("sourceFile", ""))
-        path = _find_source_file(cfg.watch_dir, source_file)
+        path = _find_source_file(cfg.watch_dir, str(item.get("sourceFile", "")))
         if path is None:
             no_local += 1
-            continue
-        payloads = read_qr_payloads(path)
-        ai: dict[str, str] = {k: "" for k in SNS_KEYS}
-        try:
-            ai = extract_sns_ai(client, cfg.model, path, cache)
-        except Exception as exc:  # AI失敗でもQR分は続ける
-            ai_fail += 1
-            logger.info("error | %s | SNS読取に失敗: %s", contact_id, type(exc).__name__)
+        else:
+            targets.append((item, path))
+    if limit is not None and limit >= 0:
+        targets = targets[:limit]  # ローカル画像のある対象のうち先頭N件だけ処理
+    cached_hits = 0
+    for item, path in targets:
+        contact_id = str(item.get("contactId", ""))
+        source_file = str(item.get("sourceFile", ""))
+        sha = sha256_of_file(path)
+        ent = cache.get(sha) or {}
+        payloads = ent.get("qr")
+        ai = ent.get("result")
+        if payloads is not None and ai is not None:
+            cached_hits += 1  # 再開: キャッシュ済みは画像を開かない・Claudeも呼ばない
+        dirty = False
+        if payloads is None:
+            payloads = read_qr_payloads(path)
+            dirty = True
+        if ai is None:
+            try:
+                ai = extract_sns_ai(client, cfg.model, path)
+                dirty = True
+            except Exception as exc:  # AI失敗でもQR分は続ける(AI結果はキャッシュしない)
+                ai_fail += 1
+                logger.info("error | %s | SNS読取に失敗: %s", contact_id, type(exc).__name__)
+                ai = None
+        if dirty:
+            cache[sha] = {"result": ai, "qr": payloads}
+            _append_ai_cache(sha, cache[sha])
+        ai = ai or {k: "" for k in SNS_KEYS}
         found = _found_from_sources(payloads, ai)
         qr_n = sum(_count_found(qr_links.parse_qr_payload(p)) for p in payloads)
         ai_n = _count_found(_found_from_sources([], ai))
@@ -1385,6 +1461,8 @@ def run_qr_backfill(client: anthropic.Anthropic, cfg: Config, dry_run: bool) -> 
             ai_cards += 1
         rec = {"contactId": contact_id, "sourceFile": source_file, "qr": qr_n, "ai": ai_n, "found": found}
         (work if _count_found(found) else empty_ids).append(rec)
+        gc.collect()
+    logger.info("処理 %d件(うちキャッシュ済み %d件)", len(targets), cached_hits)
 
     out_rows: list[list[str]] = []
     for r in empty_ids:
@@ -1530,6 +1608,10 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         help="登録済み名刺のscan元ファイルからQR・SNSを読み、空欄だけ埋める(GASのfillContactLinks)。--dry-runで確認のみ",
     )
     parser.add_argument(
+        "--limit", type=int, default=None, metavar="N",
+        help="--qr-backfill で、ローカル画像のある対象のうち先頭N件だけ処理する(キャッシュ済みは画像を開かない)",
+    )
+    parser.add_argument(
         "--restore", type=str, default=None, metavar="CSV",
         help="--qr-backfill 本実行が ingest/backup に残した before CSV から元の値に戻す(--dry-runで確認のみ)",
     )
@@ -1581,7 +1663,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         if not args.dry_run and not acquire_lock():
             return 0
         try:
-            return 0 if run_qr_backfill(client, cfg, dry_run=args.dry_run) else 1
+            return 0 if run_qr_backfill(client, cfg, dry_run=args.dry_run, limit=args.limit) else 1
         finally:
             if not args.dry_run:
                 release_lock()

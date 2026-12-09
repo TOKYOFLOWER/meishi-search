@@ -114,7 +114,7 @@ check('PERSON_HEADER には lineUrl を入れない（保存系で勝手に列�
 const base = { company: 'QR商事', name: 'QR 太郎', email: 'qr@example.com', url: 'https://www.example.com' };
 const a1 = post({ action: 'addCard', card: Object.assign({}, base, { line: 'https://line.me/ti/p/abc', instagram: 'https://www.instagram.com/example_user', x: '', facebook: 'https://m.facebook.com/example.user', otherUrls: 'https://www.youtube.com/@example\nhttps://note.com/example', memo: 'メモ' }) });
 const p1 = a1.ok && prow(a1.id);
-check('addCard(SNS付き): 人物管理に lineUrl/instagram/facebook/その他(改行)が入り名刺DB URL は不変', a1.ok && p1 && p1[pcol('lineUrl')] === 'https://line.me/ti/p/abc' && p1[pcol('instagramUrl')] === 'https://www.instagram.com/example_user' && p1[pcol('facebookUrl')] === 'https://m.facebook.com/example.user' && p1[pcol('otherSnsUrl')] === 'https://www.youtube.com/@example\nhttps://note.com/example' && crow(a1.id)[ccol('URL')] === 'https://www.example.com' && p1[pcol('memo')] === '', J(a1) + J(p1));
+check('addCard(SNS付き): 人物管理に lineUrl/instagram/facebook/youtube/その他が入り名刺DB URL は不変', a1.ok && p1 && p1[pcol('lineUrl')] === 'https://line.me/ti/p/abc' && p1[pcol('instagramUrl')] === 'https://www.instagram.com/example_user' && p1[pcol('facebookUrl')] === 'https://m.facebook.com/example.user' && p1[pcol('youtubeUrl')] === 'https://www.youtube.com/@example' && p1[pcol('otherSnsUrl')] === 'https://note.com/example' && crow(a1.id)[ccol('URL')] === 'https://www.example.com' && p1[pcol('memo')] === '', J(a1) + J(p1));
 const a2 = post({ action: 'addCard', card: { company: 'HP商事', name: 'HP 花子', otherUrls: '', line: 'https://hp.example.org/top', instagram: 'not a url', memo: '' } });
 check('addCard: HP 欄が空なら web 分類のURLは名刺DB URL へ（不正値は捨てる）', a2.ok && crow(a2.id)[ccol('URL')] === 'https://hp.example.org/top' && !prow(a2.id), J(a2) + J(prow(a2.id)));
 const rowsBefore = sheets['名刺DB'].data.length, pBefore = sheets['人物管理'].data.length;
@@ -155,7 +155,7 @@ check('qrJson 列なしの旧 drafts でも動く（列を末尾に追加して�
 // confirmDraft: 新キーが addCard に渡り人物管理へ
 const cf = post({ action: 'confirmDraft', draftId: s1.data.draft.draftId, card: rr.data.draft.extracted, exchangeDate: '2026-10-21', eventName: '守成', force: true });
 const pc1 = cf.ok && prow(cf.data.cardId);
-check('confirmDraft: line/instagram/その他URL が人物管理へ・HP は名刺DB URL', cf.ok && pc1 && pc1[pcol('lineUrl')] === 'https://line.me/ti/p/qrline' && pc1[pcol('instagramUrl')] === 'https://www.instagram.com/qr_user' && pc1[pcol('otherSnsUrl')].split('\n').length === 2 && crow(cf.data.cardId)[ccol('URL')] === 'https://qr.example.com', J(cf) + J(pc1));
+check('confirmDraft: line/instagram/youtube/その他URL が人物管理へ・HP は名刺DB URL', cf.ok && pc1 && pc1[pcol('lineUrl')] === 'https://line.me/ti/p/qrline' && pc1[pcol('instagramUrl')] === 'https://www.instagram.com/qr_user' && pc1[pcol('youtubeUrl')] === 'https://www.youtube.com/@qr' && pc1[pcol('otherSnsUrl')] === 'https://www.tiktok.com/@ai' && crow(cf.data.cardId)[ccol('URL')] === 'https://qr.example.com', J(cf) + J(pc1));
 const cid1 = a1.id;
 
 // ---- 4) fillContactLinks ----
@@ -203,6 +203,17 @@ const rx2 = post({ action: 'fillContactLinks', mode: 'restore', items: rItems.co
 check('restore 2回目は全てスキップ・未知 id は notFound', rx2.ok && rx2.data.counts.restoredCells === 0 && rx2.data.counts.notFound === 1, J(rx2.data && rx2.data.counts));
 const fz = post({ action: 'fillContactLinks', items: [mk('M00002', { urls: ['https://line.me/ti/p/fill'], emails: [], tels: [] })] });
 check('restore 後の再 fill で再び埋まる', fz.ok && prow('M00002')[pcol('lineUrl')] === 'https://line.me/ti/p/fill', J(fz.data && fz.data.counts));
+
+// ---- 5b) YouTube / LinkedIn は専用列へ（TikTok 等は otherSnsUrl のまま）----
+const a6 = post({ action: 'addCard', card: { company: 'YT商事', name: 'YT 太郎', otherUrls: ['https://www.youtube.com/@yt_user', 'https://www.linkedin.com/in/li-user', 'https://www.tiktok.com/@tt_user'].join(String.fromCharCode(10)) } });
+const p6 = a6.ok && prow(a6.id);
+check('addCard: youtube/linkedin は youtubeUrl/linkedinUrl、tiktok は otherSnsUrl', p6 && p6[pcol('youtubeUrl')] === 'https://www.youtube.com/@yt_user' && p6[pcol('linkedinUrl')] === 'https://www.linkedin.com/in/li-user' && p6[pcol('otherSnsUrl')] === 'https://www.tiktok.com/@tt_user', J(p6));
+const foundYt = { urls: ['https://youtu.be/fill_video', 'https://www.linkedin.com/in/fill', 'https://www.tiktok.com/@fill'], emails: [], tels: [] };
+const fy = post({ action: 'fillContactLinks', backup: false, items: [mk(a2.id, foundYt), mk(a6.id, { urls: ['https://www.youtube.com/@other_user', 'https://www.linkedin.com/in/li-user/'], emails: [], tels: [] })] });
+const py = prow(a2.id), p6b = prow(a6.id);
+check('fillContactLinks: youtubeUrl/linkedinUrl が埋まる・tiktok は otherSnsUrl・相違は候補', fy.ok && py[pcol('youtubeUrl')] === 'https://youtu.be/fill_video' && py[pcol('linkedinUrl')] === 'https://www.linkedin.com/in/fill' && py[pcol('otherSnsUrl')] === 'https://www.tiktok.com/@fill' && p6b[pcol('youtubeUrl')] === 'https://www.youtube.com/@yt_user' && p6b[pcol('memo')] === '[QR候補] YouTube: https://www.youtube.com/@other_user', J(fy.data && fy.data.counts) + J(py));
+const ry = post({ action: 'fillContactLinks', mode: 'restore', items: fy.data.items.filter((x) => x.status === 'fill' || x.status === 'candidate').map((x) => ({ id: x.id, before: x.before, after: x.updates })) });
+check('restore: youtube/linkedin/その他/memo が元に戻る', ry.ok && prow(a2.id)[pcol('youtubeUrl')] === '' && prow(a2.id)[pcol('linkedinUrl')] === '' && prow(a2.id)[pcol('otherSnsUrl')] === '' && prow(a6.id)[pcol('memo')] === '' && prow(a6.id)[pcol('youtubeUrl')] === 'https://www.youtube.com/@yt_user', J(ry.data && ry.data.counts));
 
 // ---- 6) cardsForQrBackfill ----
 crow('M00001')[ccol('imageFrontId')] = 'file1'; crow('M00001')[ccol('備考')] = 'scan:2026-09-08_001.jpg / memo';

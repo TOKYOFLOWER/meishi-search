@@ -4059,11 +4059,13 @@ var QR_DOMAINS_ = [
   ['instagram', ['instagram.com']],
   ['x', ['x.com', 'twitter.com']],
   ['facebook', ['facebook.com', 'fb.com', 'fb.me']],
-  ['other', ['youtube.com', 'youtu.be', 'tiktok.com', 'linkedin.com', 'threads.net', 'threads.com', 'pinterest.com', 'note.com', 'ameblo.jp', 'lit.link', 'linktr.ee']]
+  ['youtube', ['youtube.com', 'youtu.be']],
+  ['linkedin', ['linkedin.com']],
+  ['other', ['tiktok.com', 'threads.net', 'threads.com', 'pinterest.com', 'note.com', 'ameblo.jp', 'lit.link', 'linktr.ee']]
 ];
-var QR_SLOT_LABEL_ = { line: 'LINE', instagram: 'Instagram', x: 'X', facebook: 'Facebook', hp: 'HP', other: 'その他URL', email: 'メール', tel: '電話', mobile: '電話' };
-var QR_SLOT_ORDER_ = ['line', 'instagram', 'x', 'facebook', 'hp', 'other', 'email', 'tel', 'mobile'];
-var QR_CARD_KEY_ = { line: 'line', instagram: 'instagram', x: 'x', facebook: 'facebook', hp: 'url', other: 'otherUrls', email: 'email', tel: 'tel', mobile: 'mobile' };
+var QR_SLOT_LABEL_ = { line: 'LINE', instagram: 'Instagram', x: 'X', facebook: 'Facebook', youtube: 'YouTube', linkedin: 'LinkedIn', hp: 'HP', other: 'その他URL', email: 'メール', tel: '電話', mobile: '電話' };
+var QR_SLOT_ORDER_ = ['line', 'instagram', 'x', 'facebook', 'youtube', 'linkedin', 'hp', 'other', 'email', 'tel', 'mobile'];
+var QR_CARD_KEY_ = { line: 'line', instagram: 'instagram', x: 'x', facebook: 'facebook', youtube: 'otherUrls', linkedin: 'otherUrls', hp: 'url', other: 'otherUrls', email: 'email', tel: 'tel', mobile: 'mobile' };
 
 function qrStr_(v) { return v == null ? '' : String(v); }
 function qrNormalizeUrl_(s) {
@@ -4181,7 +4183,7 @@ function qrMergeContactLinks_(existing, found, label) {
   var urlSame = function (a, b) { return qrUrlKey_(a) === qrUrlKey_(b); };
   (found.urls || []).forEach(function (u) {
     var kind = qrClassifyUrl_(u);
-    if (kind === 'line' || kind === 'instagram' || kind === 'x' || kind === 'facebook') putSingle(kind, u, urlSame);
+    if (kind === 'line' || kind === 'instagram' || kind === 'x' || kind === 'facebook' || kind === 'youtube' || kind === 'linkedin') putSingle(kind, u, urlSame);
     else if (kind === 'web') {
       var cur = updates.hp || ex.hp;
       if (!cur) updates.hp = u; else if (!urlSame(cur, u)) putOther(u);
@@ -4216,8 +4218,8 @@ function qrMergeQrIntoCard_(card, payloads) {
   QR_SLOT_ORDER_.forEach(function (slot) {
     if (qr_.updates[slot] === undefined) return;
     var nv = qr_.updates[slot], key = QR_CARD_KEY_[slot], cur = qrStr_(card[key]).trim();
-    if (slot === 'other') {
-      var list = qrLines_(cur), seen = {};
+    if (slot === 'other' || slot === 'youtube' || slot === 'linkedin') {   // 専用キーが無いので otherUrls へ（取込側で再分類される）
+      var list = qrLines_(out[key]), seen = {};
       list.forEach(function (l) { seen[qrUrlKey_(l)] = 1; });
       qrLines_(nv).forEach(function (l) { if (!seen[qrUrlKey_(l)]) { seen[qrUrlKey_(l)] = 1; list.push(l); } });
       out[key] = list.join('\n');
@@ -4242,7 +4244,7 @@ var QR_PERSON_COLS = ['lineUrl'];
 var QR_BAK_PROP = 'QR_BAK_SHEETS';
 var QR_FILL_MAX = 50;
 // スロット → 人物管理の列 / 名刺DB の列
-var QR_PERSON_SLOT_COL_ = { line: 'lineUrl', instagram: 'instagramUrl', x: 'xUrl', facebook: 'facebookUrl', other: 'otherSnsUrl', memo: 'memo' };
+var QR_PERSON_SLOT_COL_ = { line: 'lineUrl', instagram: 'instagramUrl', x: 'xUrl', facebook: 'facebookUrl', youtube: 'youtubeUrl', linkedin: 'linkedinUrl', other: 'otherSnsUrl', memo: 'memo' };
 var QR_CARD_SLOT_COL_ = { hp: 'URL', email: 'メール', tel: '会社TEL', mobile: '携帯' };
 
 // 名刺DB と 人物管理 を「<シート名>_bak_<yyyyMMddHHmm>」として複製（同名があれば作らない）。対象の複製名の配列を返す
@@ -4410,7 +4412,7 @@ function fillContactLinks_(body) {
         if (card.deleted) { counts.deleted++; out.push({ id: id, status: 'deleted' }); return; }
         var pv = qrPersonExisting_(pd, rm.hasOwnProperty(id) ? rm[id] : -1);
         var existing = { hp: card.vals.hp, email: card.vals.email, tel: card.vals.tel, mobile: card.vals.mobile,
-          line: pv.line, instagram: pv.instagram, x: pv.x, facebook: pv.facebook, other: pv.other, memo: pv.memo };
+          line: pv.line, instagram: pv.instagram, x: pv.x, facebook: pv.facebook, youtube: pv.youtube, linkedin: pv.linkedin, other: pv.other, memo: pv.memo };
         var res = qrMergeContactLinks_(existing, (it && it.found) || {});
         var updates = {}, before = {}, cells = 0;
         Object.keys(res.updates).forEach(function (k) { updates[k] = res.updates[k]; before[k] = existing[k]; cells++; });
