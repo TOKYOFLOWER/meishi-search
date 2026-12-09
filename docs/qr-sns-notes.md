@@ -30,12 +30,15 @@
 | X | 人物管理.xUrl |
 | Facebook | 人物管理.facebookUrl |
 | HP | 名刺DB.URL |
-| その他URL | 人物管理.otherSnsUrl（既存列を流用。複数は改行区切り） |
+| YouTube | 人物管理.youtubeUrl（既存列） |
+| LinkedIn | 人物管理.linkedinUrl（既存列） |
+| その他URL（TikTok・Threads・note 等） | 人物管理.otherSnsUrl（既存列を流用。複数は改行区切り） |
 | メール | 名刺DB.メール |
 | 電話 | 数字のみで 070/080/090 始まり→名刺DB.携帯、それ以外→名刺DB.会社TEL |
 | [QR候補] | 人物管理.memo の末尾 |
 
-- youtube / linkedin / tiktok 等は「その他URL」へ（既存の youtubeUrl / linkedinUrl 列は自動では埋めない）。
+- 【改訂】YouTube / LinkedIn は専用列（youtubeUrl / linkedinUrl）へ振り分ける。tiktok 等は従来どおり「その他URL」。判定は classifyUrl が 'youtube' / 'linkedin' を返す（youtube.com・youtu.be / linkedin.com とそのサブドメイン）。空なら専用列、同じ値なら無視、違えば memo に `[QR候補] YouTube: …` / `[QR候補] LinkedIn: …`（otherSnsUrl には回さない）。
+- 新規取込（mergeQrIntoCard）は card に専用キーが無いため、youtube / linkedin の値を card.otherUrls に入れる。addCard 側で再分類され youtubeUrl / linkedinUrl に入る。
 - 手動SNS機能（snsSave の platform 一覧）は変更しない。
 
 ### 共通ロジック（STEP2。同一仕様を3か所に実装）

@@ -11,13 +11,15 @@ QR_DOMAINS = [
     ("instagram", ["instagram.com"]),
     ("x", ["x.com", "twitter.com"]),
     ("facebook", ["facebook.com", "fb.com", "fb.me"]),
-    ("other", ["youtube.com", "youtu.be", "tiktok.com", "linkedin.com", "threads.net", "threads.com",
+    ("youtube", ["youtube.com", "youtu.be"]),
+    ("linkedin", ["linkedin.com"]),
+    ("other", ["tiktok.com", "threads.net", "threads.com",
                "pinterest.com", "note.com", "ameblo.jp", "lit.link", "linktr.ee"]),
 ]
-SLOT_LABEL = {"line": "LINE", "instagram": "Instagram", "x": "X", "facebook": "Facebook", "hp": "HP",
+SLOT_LABEL = {"line": "LINE", "instagram": "Instagram", "x": "X", "facebook": "Facebook", "youtube": "YouTube", "linkedin": "LinkedIn", "hp": "HP",
               "other": "その他URL", "email": "メール", "tel": "電話", "mobile": "電話"}
-SLOT_ORDER = ["line", "instagram", "x", "facebook", "hp", "other", "email", "tel", "mobile"]
-CARD_KEY = {"line": "line", "instagram": "instagram", "x": "x", "facebook": "facebook", "hp": "url",
+SLOT_ORDER = ["line", "instagram", "x", "facebook", "youtube", "linkedin", "hp", "other", "email", "tel", "mobile"]
+CARD_KEY = {"line": "line", "instagram": "instagram", "x": "x", "facebook": "facebook", "youtube": "otherUrls", "linkedin": "otherUrls", "hp": "url",
             "other": "otherUrls", "email": "email", "tel": "tel", "mobile": "mobile"}
 
 _RE_SCHEME = re.compile(r"^https?://[^\s/?#]", re.I)
@@ -200,7 +202,7 @@ def merge_contact_links(existing: Dict[str, Any], found: Dict[str, Any], label: 
 
     for u in found.get("urls") or []:
         kind = classify_url(u)
-        if kind in ("line", "instagram", "x", "facebook"):
+        if kind in ("line", "instagram", "x", "facebook", "youtube", "linkedin"):
             put_single(kind, u, url_same)
         elif kind == "web":
             cur = updates.get("hp") or ex["hp"]
@@ -245,8 +247,8 @@ def merge_qr_into_card(card: Dict[str, Any], payloads: List[Any]) -> Dict[str, A
             continue
         nv, key = qr["updates"][slot], CARD_KEY[slot]
         cur = _s((card or {}).get(key)).strip()
-        if slot == "other":
-            lst = _lines(cur)
+        if slot in ("other", "youtube", "linkedin"):  # 専用キーが無いので otherUrls へ(取込側で再分類される)
+            lst = _lines(out.get(key))
             seen = {_url_key(l) for l in lst}
             for l in _lines(nv):
                 if _url_key(l) not in seen:
