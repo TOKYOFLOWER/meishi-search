@@ -72,7 +72,7 @@ var SYNC_PROP_PREFIX_ = '';                // テスト時のみ差し替える�
 var SYNC_NEXT_ = 0, SYNC_DIRTY_ = false, SYNC_COLS_ = null; // 1回の実行内の状態
 var SYNC_IDS_MAX = 500;                    // sync の ids モードで1回に返す最大件数
 // 書き込み action の二重実行防止（opId）。CacheService の上限は6時間
-var OP_ACTIONS = ['savePerson', 'updateNickname', 'markOrganized', 'addContact', 'snsMarkChecked', 'snsSave', 'snsRemove', 'bulkContactApply', 'deleteCards', 'restoreCards'];
+var OP_ACTIONS = ['savePerson', 'updateNickname', 'markOrganized', 'addContact', 'snsMarkChecked', 'snsSave', 'snsRemove', 'bulkContactApply', 'deleteCards', 'restoreCards', 'updateHistory', 'updateExchange'];
 var OP_PENDING_SEC = 180, OP_DONE_SEC = 21600;
 var LITE_EDGE = 900;             // cardImage size:'lite' の長辺(px)
 
@@ -182,6 +182,10 @@ function route_(body) {
     out = markOrganizedInSheet_(body);
   } else if (body.action === 'addContact') {
     out = addContactToSheet_(body);
+  } else if (body.action === 'updateHistory') {
+    out = updateHistory_(body);
+  } else if (body.action === 'updateExchange') {
+    out = updateExchange_(body);
   } else if (body.action === 'eventNames') {
     out = { ok: true, data: getEventNames_() };
   } else if (body.action === 'tags') {
@@ -1436,13 +1440,16 @@ function getPerson_(input) {
     histories = histD.rows
       .filter(function (r) { return String(r[hc['contactId']]) === id; })
       .map(function (r) {
-        return {
+        var ho = {
           contactDate: pickExchanged_(r[hc['contactDate']]), eventName: r[hc['eventName']] || '',
           contactType: r[hc['contactType']] || '', memo: r[hc['memo']] || '',
           followUp: isTrue_(r[hc['followUp']]), followDate: pickExchanged_(r[hc['followDate']]),
           createdAt: r[hc['createdAt']] || '',
           label: formatContactLabel_(r[hc['eventName']], pickExchanged_(r[hc['contactDate']]))
         };
+        var hidv = hc[HIST_ID_COL] !== undefined ? String(r[hc[HIST_ID_COL]] || '').trim() : '';
+        if (hidv) ho.id = hidv; // id 列が無い／空の間は付けない（sync と同じ形）
+        return ho;
       })
       .sort(function (a, b) {
         if (a.contactDate !== b.contactDate) return a.contactDate < b.contactDate ? 1 : -1;
@@ -1604,7 +1611,7 @@ function addContactToSheet_(input) {
     if (isDup) return { ok: true, data: { created: false, duplicate: true, label: label } };
     var now = nowStamp_();
     var record = {
-      contactId: id, contactDate: iso, eventName: eventName, contactType: contactType,
+      id: newHistId_(), contactId: id, contactDate: iso, eventName: eventName, contactType: contactType,
       memo: memo, followUp: followUp, followDate: followDate, createdAt: now
     };
     var rowNum = histD.sheet.getLastRow() + 1;
@@ -1684,6 +1691,210 @@ function snsMarkCheckedInSheet_(input) {
     touchRows_(g.idx, [id]);
     invalidateBootstrapCache_();
     return { ok: true, data: { id: id, snsCheckedAt: now } };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ==================================================================
+ *  交換・履歴のその場編集（updateHistory / updateExchange）
+ *  接触履歴には一意キーが無いので、末尾に 'id' 列を足して行ごとに id を振る（HISTORY_HEADER には入れない:
+ *  setupSnsBulkColumns_ はバックアップ無しで列を足すため）。列追加・採番は ensureHistoryIds_ が、先に複製バックアップを
+ *  取ってから行う（初回は migrateHistoryIds を手動実行、または最初の updateHistory で自動実行）。
+ * ================================================================== */
+var HIST_ID_COL = 'id';
+var HIST_BAK_PROP = 'HIST_BAK_SHEETS';
+var HIST_EVENT_MAX = 100, HIST_TYPE_MAX = 50, HIST_MEMO_MAX = 2000;
+
+function newHistId_() { return 'h' + Utilities.getUuid().replace(/-/g, '').slice(0, 12); }
+
+// 接触履歴に id 列があり、全行に（重複なく）id が入っていることを保証する。ロックは呼び出し側。
+// 列が無い／空欄・重複の行がある場合だけ、先に「接触履歴_bak_yyyyMMddHHmm」を複製してから書く（複製名は HIST_BAK_SHEETS に追記）。
+// 何も直す必要が無ければ何も書かずに返す。戻り値 {changed, addedCol, filled, backup}（changed = 採番した行がある）
+function ensureHistoryIds_() {
+  var res = { changed: false, addedCol: false, filled: 0, backup: '' };
+  var ss = ss_(), sh = ss.getSheetByName(HISTORY_SHEET);
+  if (!sh) { setupSnsBulkColumns_(); sh = ss.getSheetByName(HISTORY_SHEET); }
+  var header = sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getValues()[0];
+  var idCol = colIndex_(header)[HIST_ID_COL];
+  var n = Math.max(sh.getLastRow() - 1, 0);
+  var cur = (idCol !== undefined && n > 0) ? sh.getRange(2, idCol + 1, n, 1).getValues() : [];
+  var seen = {}, ids = [], need = false, i;
+  for (i = 0; i < n; i++) {
+    var v = idCol !== undefined ? String(cur[i][0] == null ? '' : cur[i][0]).trim() : '';
+    if (!v || seen[v]) { need = true; ids.push(''); } else { seen[v] = true; ids.push(v); }
+  }
+  if (idCol !== undefined && !need) return res;
+  if (n > 0) {
+    var bakName = HISTORY_SHEET + '_bak_' + Utilities.formatDate(new Date(), 'JST', 'yyyyMMddHHmm');
+    if (!ss.getSheetByName(bakName)) {
+      sh.copyTo(ss).setName(bakName);
+      var props = PropertiesService.getScriptProperties(), key = syncProp_(HIST_BAK_PROP);
+      var prev = String(props.getProperty(key) || '');
+      props.setProperty(key, (prev ? prev + ',' : '') + bakName);
+    }
+    res.backup = bakName;
+  }
+  if (idCol === undefined) {
+    idCol = header.length;
+    var needCols = header.length + 1 - sh.getMaxColumns();
+    if (needCols > 0) sh.insertColumnsAfter(sh.getMaxColumns(), needCols);
+    sh.getRange(1, idCol + 1).setValue(HIST_ID_COL);
+    sh.getRange(1, idCol + 1, Math.max(sh.getMaxRows(), 2), 1).setNumberFormat('@');
+    res.addedCol = true;
+  }
+  if (n > 0) {
+    var out = ids.map(function (x) {
+      if (x) return [x];
+      var nid; do { nid = newHistId_(); } while (seen[nid]);
+      seen[nid] = true; res.filled++;
+      return [nid];
+    });
+    sh.getRange(2, idCol + 1, n, 1).setValues(out);
+  }
+  res.changed = res.filled > 0;
+  Logger.log('接触履歴の id: 列追加=' + res.addedCol + ' 採番=' + res.filled + '行 バックアップ=' + res.backup);
+  return res;
+}
+// GASエディタから手動実行（初回の列追加・採番を先に済ませる。updateHistory でも自動実行されるので必須ではない）。
+// 採番したら、全端末が id 付きの履歴を取り直すよう full sync を促す
+function migrateHistoryIds() {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var r = ensureHistoryIds_();
+    if (r.changed) forceFullSync_();
+    Logger.log('migrateHistoryIds: ' + (r.changed || r.addedCol ? '列追加=' + r.addedCol + ' 採番=' + r.filled + '行 バックアップ=' + r.backup : '変更なし'));
+    return r;
+  } finally { lock.releaseLock(); }
+}
+
+// 接触履歴の対象行（rows 内の添字）を探す。hid（その人物の行で id 一致）→ 無ければ match の組
+// （contactDate + eventName + contactType + createdAt。contactId は常に一致が必要）。見つからなければ -1
+function findHistoryRow_(histD, contactId, hid, match) {
+  var hc = histD.c, rows = histD.rows, i;
+  var S = function (r, k) { return hc[k] !== undefined && r[hc[k]] != null ? String(r[hc[k]]) : ''; };
+  if (hid && hc[HIST_ID_COL] !== undefined) {
+    for (i = 0; i < rows.length; i++) {
+      if (S(rows[i], HIST_ID_COL).trim() === hid && S(rows[i], 'contactId') === contactId) return i;
+    }
+  }
+  if (!match || typeof match !== 'object') return -1;
+  var md = isoDate_(match.contactDate) || String(match.contactDate == null ? '' : match.contactDate);
+  var me = String(match.eventName == null ? '' : match.eventName);
+  var mt = String(match.contactType == null ? '' : match.contactType);
+  var mc = String(match.createdAt == null ? '' : match.createdAt);
+  for (i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    if (S(r, 'contactId') !== contactId) continue;
+    if (hc['contactDate'] !== undefined ? syncDate_(r[hc['contactDate']]) !== md : md !== '') continue;
+    if (S(r, 'eventName') !== me || S(r, 'contactType') !== mt) continue;
+    if ((hc['createdAt'] !== undefined ? stampFast_(r[hc['createdAt']]) : '') !== mc) continue;
+    return i;
+  }
+  return -1;
+}
+// 名刺DB.名刺交換日 の値（'yyyy-MM-dd' に正規化。未設定は ''）。idx は cardGuard_ の戻り値の idx
+function readExchangedCell_(idx, id) {
+  var col = colIndex_(idx.cols.header)['名刺交換日'];
+  if (col === undefined) return '';
+  var v = idx.sh.getRange(idx.rowById[id], col + 1).getValue();
+  return v instanceof Date ? pickExchanged_(v) : (isoDate_(v) || String(v == null ? '' : v));
+}
+// 名刺DB.名刺交換日 だけを書く（ロック内。setCardCells_ は自前でロック・rev 確定をするので使わない）。列が無ければ false
+function writeExchangedCell_(idx, id, iso) {
+  var col = colIndex_(idx.cols.header)['名刺交換日'];
+  if (col === undefined) return false;
+  idx.sh.getRange(idx.rowById[id], col + 1).setNumberFormat('@').setValue(iso);
+  return true;
+}
+
+// 接触履歴の1行の編集。input {contactId, hid?, match:{contactDate,eventName,contactType,createdAt},
+//   fields:{contactDate?,eventName?,contactType?,memo?,followUp?,followDate?}, alsoExchanged?}
+function updateHistory_(input) {
+  input = input || {};
+  var id = String(input.contactId || input.id || '').trim();
+  if (!id) return { ok: false, error: 'missing_id' };
+  var f = input.fields;
+  if (!f || typeof f !== 'object') return { ok: false, error: 'no_fields' };
+  var upd = {}, v;
+  if (f.hasOwnProperty('contactDate')) {
+    v = isoDate_(f.contactDate); if (!v) return { ok: false, error: 'bad_date' };
+    upd.contactDate = v;
+  }
+  if (f.hasOwnProperty('eventName')) {
+    v = String(f.eventName == null ? '' : f.eventName).trim();
+    if (v.length > HIST_EVENT_MAX) return { ok: false, error: 'too_long', max: HIST_EVENT_MAX };
+    upd.eventName = v;
+  }
+  if (f.hasOwnProperty('contactType')) {
+    v = String(f.contactType == null ? '' : f.contactType).trim() || 'その他';
+    if (v.length > HIST_TYPE_MAX) return { ok: false, error: 'too_long', max: HIST_TYPE_MAX };
+    upd.contactType = v;
+  }
+  if (f.hasOwnProperty('memo')) {
+    v = String(f.memo == null ? '' : f.memo).trim();
+    if (v.length > HIST_MEMO_MAX) return { ok: false, error: 'too_long', max: HIST_MEMO_MAX };
+    upd.memo = v;
+  }
+  if (f.hasOwnProperty('followUp')) upd.followUp = !!f.followUp;
+  if (f.hasOwnProperty('followDate')) {
+    v = f.followDate ? isoDate_(f.followDate) : '';
+    if (f.followDate && !v) return { ok: false, error: 'bad_date' };
+    upd.followDate = v;
+  }
+  if (!Object.keys(upd).length) return { ok: false, error: 'no_fields' };
+  var hid = String(input.hid || '').trim();
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var g = cardGuard_(id);
+    if (g.error) return { ok: false, error: g.error };
+    setupSnsBulkColumns_();
+    var ens = ensureHistoryIds_();
+    if (ens.changed) forceFullSync_(); // 端末が id 付きの履歴を取り直す
+    var histD = readSheet_(HISTORY_SHEET), hc = histD.c;
+    var ri = findHistoryRow_(histD, id, hid, input.match);
+    if (ri < 0) return { ok: false, error: 'history_not_found' };
+    var row = histD.rows[ri], rowNum = ri + 2;
+    var origDate = hc['contactDate'] !== undefined ? syncDate_(row[hc['contactDate']]) : '';
+    var origType = hc['contactType'] !== undefined ? String(row[hc['contactType']] == null ? '' : row[hc['contactType']]) : '';
+    Object.keys(upd).forEach(function (k) {
+      if (hc[k] === undefined) return;
+      var cell = histD.sheet.getRange(rowNum, hc[k] + 1);
+      if (k === 'contactDate' || k === 'followDate') cell.setNumberFormat('@');
+      cell.setValue(typeof upd[k] === 'string' ? safeCell_(upd[k]) : upd[k]);
+    });
+    var exchangedUpdated = false;
+    if (input.alsoExchanged && upd.contactDate && upd.contactDate !== origDate && origType === '名刺交換' &&
+        origDate && readExchangedCell_(g.idx, id) === origDate) {
+      exchangedUpdated = writeExchangedCell_(g.idx, id, upd.contactDate);
+    }
+    touchRows_(g.idx, [id]);
+    invalidateBootstrapCache_(); // eventNames は bootstrap のキャッシュに載るので同時に破棄される
+    var outId = hc[HIST_ID_COL] !== undefined ? String(row[hc[HIST_ID_COL]] == null ? '' : row[hc[HIST_ID_COL]]).trim() : '';
+    return { ok: true, data: { hid: outId, exchangedUpdated: exchangedUpdated } };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// 名刺交換日（名刺DB.名刺交換日）だけの編集。input {id, exchanged}
+function updateExchange_(input) {
+  input = input || {};
+  var id = String(input.id || '').trim();
+  if (!id) return { ok: false, error: 'missing_id' };
+  var iso = isoDate_(input.exchanged);
+  if (!iso) return { ok: false, error: 'bad_date' };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var g = cardGuard_(id);
+    if (g.error) return { ok: false, error: g.error };
+    if (!writeExchangedCell_(g.idx, id, iso)) return { ok: false, error: 'no_column' };
+    touchRows_(g.idx, [id]);
+    invalidateBootstrapCache_();
+    return { ok: true, data: { id: id, exchanged: iso } };
   } finally {
     lock.releaseLock();
   }
@@ -2413,6 +2624,7 @@ function syncHistories_(rows, hc) {
   var S = function (r, k) { return hc[k] !== undefined && r[hc[k]] != null ? String(r[hc[k]]) : ''; };
   var list = rows.map(function (r) {
     var o = {}, v;
+    if ((v = S(r, HIST_ID_COL).trim())) o.id = v;
     if ((v = hc['contactDate'] !== undefined ? syncDate_(r[hc['contactDate']]) : '')) o.contactDate = v;
     if ((v = S(r, 'eventName'))) o.eventName = v;
     if ((v = S(r, 'contactType'))) o.contactType = v;
@@ -2639,7 +2851,7 @@ function bulkContactApply_(input) {
       var key = [id, iso, eventName, '名刺交換'].join('|');
       if (existingKeys[key]) { skippedDupCount++; return; }
       existingKeys[key] = true;
-      var record = { contactId: id, contactDate: iso, eventName: eventName, contactType: '名刺交換', memo: '', followUp: false, followDate: '', createdAt: now };
+      var record = { id: newHistId_(), contactId: id, contactDate: iso, eventName: eventName, contactType: '名刺交換', memo: '', followUp: false, followDate: '', createdAt: now };
       appendRows.push(header.map(function (h) { return safeCell_(record.hasOwnProperty(h) ? record[h] : ''); }));
       createdHistoryCount++;
     });
@@ -3934,7 +4146,7 @@ function testLocalFirst() {
     tss.getSheetByName(PERSON_SHEET).getRange(2, 1, NP, made.persons.length).setValues(pRows);
     var hRows = [];
     for (var q = 1; q <= NH; q++) {
-      var hrec = { contactId: pad5(q), contactDate: '2026-0' + (1 + q % 9) + '-10', eventName: 'テストイベント' + (q % 7), contactType: '名刺交換',
+      var hrec = { id: 'h' + pad5(q), contactId: pad5(q), contactDate: '2026-0' + (1 + q % 9) + '-10', eventName: 'テストイベント' + (q % 7), contactType: '名刺交換',
         followUp: q % 10 === 0, followDate: q % 10 === 0 ? today : '', createdAt: '2026-09-01 10:00:00' };
       hRows.push(made.histories.map(function (h) { return hrec.hasOwnProperty(h) ? hrec[h] : ''; }));
     }
@@ -4050,6 +4262,124 @@ function testLocalFirst() {
   var msg = 'testLocalFirst: ' + (pass ? 'PASS' : 'FAIL') + ' ' + JSON.stringify(result);
   Logger.log(msg);
   console.log(msg);
+  return result;
+}
+
+// ====== 交換・履歴編集の検証: GASエディタから手動実行（実データには触れない） ======
+// 別のスプレッドシートを作り、合成データ（名刺3・接触履歴4）で updateHistory / updateExchange / ensureHistoryIds_ を確認する。
+// 終わったらスプレッドシートはゴミ箱へ。スクリプトプロパティはテスト用の接頭辞で隔離し、最後に消す
+function testEditExchangeHistory() {
+  var PFX = 'EHTEST_';
+  var result = {}, pass = false, ssId = '', opIds = [];
+  var origSsId = SPREADSHEET_ID;
+  try {
+    var tss = SpreadsheetApp.create('meishi_ehtest_' + Utilities.formatDate(new Date(), 'JST', 'yyyyMMddHHmmss'));
+    ssId = tss.getId();
+    SPREADSHEET_ID = ssId; // ss_() が毎回 openById する。finally で必ず戻す
+    SS_CACHE_ = null; SYNC_COLS_ = null; SYNC_PROP_PREFIX_ = PFX; SYNC_NEXT_ = 0; SYNC_DIRTY_ = false;
+    var cHeader = HEADER.concat(['備考', BATCH_COL]).concat(IMAGE_COLS).concat([THUMB_COL, DELETED_COL]);
+    var cc = colIndex_(cHeader);
+    var csh = tss.insertSheet(SHEET_NAME);
+    csh.getRange(1, 1, 1, cHeader.length).setValues([cHeader]);
+    csh.setFrozenRows(1);
+    csh.getRange(2, cc['名刺交換日'] + 1, 3, 1).setNumberFormat('@');
+    var cards = [['M00001', '2026-03-10'], ['M00002', '2026-04-01'], ['M00003', '']].map(function (p) {
+      var r = cHeader.map(function () { return ''; });
+      r[cc['id']] = p[0]; r[cc['会社名']] = '合成商事'; r[cc['氏名']] = 'テスト ' + p[0]; r[cc['名刺交換日']] = p[1];
+      return r;
+    });
+    csh.getRange(2, 1, 3, cHeader.length).setValues(cards);
+    var made = setupSnsBulkColumns_(); // 人物管理・接触履歴（id 列は無い状態＝本番の初回と同じ）
+    var hist = [
+      { contactId: 'M00001', contactDate: '2026-03-10', eventName: 'イベントA', contactType: '名刺交換', memo: 'm1', createdAt: '2026-03-10 10:00:00' },
+      { contactId: 'M00001', contactDate: '2026-03-11', eventName: 'イベントB', contactType: 'その他', memo: '', followUp: true, followDate: '2026-05-01', createdAt: '2026-03-11 10:00:00' },
+      { contactId: 'M00001', contactDate: '2026-03-11', eventName: 'イベントB', contactType: 'その他', memo: '同キー', createdAt: '2026-03-11 10:00:00' },
+      { contactId: 'M00002', contactDate: '2026-02-01', eventName: 'イベントC', contactType: '名刺交換', memo: '', createdAt: '2026-02-01 10:00:00' }
+    ].map(function (h) { return made.histories.map(function (k) { return h.hasOwnProperty(k) ? h[k] : ''; }); });
+    tss.getSheetByName(HISTORY_SHEET).getRange(2, 1, hist.length, made.histories.length).setValues(hist);
+
+    var runOp = function (o) { return runWithOpId_(o, function () { return route_(o); }); };
+    var first = sync_({});
+    var rev0 = first.data.rev;
+    var m1 = function () { return sync_({ ids: ['M00001'] }).data.items[0]; };
+
+    // 1) 初回（id 列なし）: match で更新 → 列追加・採番・バックアップ・full sync
+    var r1 = runOp({ action: 'updateHistory', opId: 'ehtest-' + rev0 + '-1', contactId: 'M00001',
+      match: { contactDate: '2026-03-10', eventName: 'イベントA', contactType: '名刺交換', createdAt: '2026-03-10 10:00:00' },
+      fields: { eventName: 'イベントA改', memo: 'メモ改' } });
+    opIds.push('ehtest-' + rev0 + '-1');
+    var hd = readSheet_(HISTORY_SHEET);
+    var idList = hd.rows.map(function (r) { return String(r[hd.c[HIST_ID_COL]] || ''); });
+    var uniq = {}; idList.forEach(function (x) { uniq[x] = true; });
+    var bakNames = String(PropertiesService.getScriptProperties().getProperty(syncProp_(HIST_BAK_PROP)) || '');
+    result.firstOk = r1.ok === true && !!r1.data.hid && idList.every(function (x) { return !!x; }) && Object.keys(uniq).length === 4 &&
+      bakNames.indexOf(HISTORY_SHEET + '_bak_') === 0 && !!ss_().getSheetByName(bakNames.split(',')[0]);
+    var fullAfter = sync_({ rev: rev0 });
+    result.fullSyncOk = fullAfter.data.full === true;
+    var h1 = m1().histories.filter(function (h) { return h.eventName === 'イベントA改'; })[0];
+    result.valueOk = !!h1 && h1.memo === 'メモ改' && h1.id === r1.data.hid;
+
+    // 2) 2回目: ensure は何も書かない（バックアップを増やさない）
+    var e2 = ensureHistoryIds_();
+    result.ensureIdempotent = e2.changed === false && e2.addedCol === false && String(PropertiesService.getScriptProperties().getProperty(syncProp_(HIST_BAK_PROP)) || '') === bakNames;
+
+    // 3) hid 指定 + 同キー2行を取り違えない
+    var dupRows = m1().histories.filter(function (h) { return h.eventName === 'イベントB'; });
+    var target = dupRows.filter(function (h) { return h.memo === '同キー'; })[0];
+    var rev1 = sync_({ rev: rev0 }).data.rev;
+    var r3 = updateHistory_({ contactId: 'M00001', hid: target.id, match: {}, fields: { memo: '同キー改', followUp: false, followDate: '' } });
+    var after3 = m1().histories.filter(function (h) { return h.eventName === 'イベントB'; });
+    result.hidOk = r3.ok === true && r3.data.hid === target.id && after3.some(function (h) { return h.memo === '同キー改' && h.id === target.id; }) &&
+      after3.some(function (h) { return h.memo === '' || h.memo === undefined; }) && after3.some(function (h) { return h.followUp === true; });
+    result.revBumped = sync_({ rev: rev1 }).data.rev > rev1;
+
+    // 4) alsoExchanged: 元の日付 == 名刺交換日 のときだけ交換日も動く
+    var r4 = updateHistory_({ contactId: 'M00001', hid: h1.id, fields: { contactDate: '2026-03-12' }, alsoExchanged: true });
+    var ex1 = m1().card.exchanged;
+    var r4b = updateHistory_({ contactId: 'M00001', hid: h1.id, fields: { contactDate: '2026-03-13' }, alsoExchanged: true }); // 交換日(03-12)と元(03-12)一致 → 更新
+    var r4c = updateHistory_({ contactId: 'M00002', match: { contactDate: '2026-02-01', eventName: 'イベントC', contactType: '名刺交換', createdAt: '2026-02-01 10:00:00' }, fields: { contactDate: '2026-02-02' }, alsoExchanged: true }); // 交換日(04-01)≠元 → 更新しない
+    result.alsoOk = r4.ok && r4.data.exchangedUpdated === true && ex1 === '2026-03-12' && r4b.data.exchangedUpdated === true && m1().card.exchanged === '2026-03-13' &&
+      r4c.ok && r4c.data.exchangedUpdated === false && sync_({ ids: ['M00002'] }).data.items[0].card.exchanged === '2026-04-01';
+    var r4d = updateHistory_({ contactId: 'M00001', hid: h1.id, fields: { contactDate: '2026-03-14' } }); // alsoExchanged なし
+    result.alsoOffOk = r4d.ok && r4d.data.exchangedUpdated === false && m1().card.exchanged === '2026-03-13';
+
+    // 5) not_found / 入力検証 / ガード
+    result.notFoundOk = updateHistory_({ contactId: 'M00001', hid: 'hzzzz', match: { contactDate: '2000-01-01', eventName: 'x', contactType: 'x', createdAt: 'x' }, fields: { memo: 'x' } }).error === 'history_not_found' &&
+      updateHistory_({ contactId: 'M00003', hid: h1.id, fields: { memo: 'x' } }).error === 'history_not_found'; // 他人の hid は不可
+    result.validateOk = updateHistory_({ contactId: 'M00001', hid: h1.id, fields: { contactDate: '2026/13/40' } }).error === 'bad_date' &&
+      updateHistory_({ contactId: 'M00001', hid: h1.id, fields: { eventName: new Array(102).join('あ') } }).error === 'too_long' &&
+      updateHistory_({ contactId: 'M00001', hid: h1.id, fields: { evil: 'x' } }).error === 'no_fields' &&
+      updateHistory_({ contactId: 'M99999', hid: h1.id, fields: { memo: 'x' } }).error === 'not_found';
+    updateHistory_({ contactId: 'M00001', hid: h1.id, fields: { memo: '=1+1' } });
+    var fm = String(m1().histories.filter(function (h) { return h.id === h1.id; })[0].memo);
+    result.formulaSafe = fm === "'=1+1" || fm === '=1+1'; // 数式として評価されず文字列で残る（先頭の ' は表示上消える場合あり）
+
+    // 6) updateExchange
+    var rev2 = sync_({ rev: 0 }).data.rev;
+    var u1 = updateExchange_({ id: 'M00003', exchanged: '2026/05/06' });
+    var s2 = sync_({ rev: rev2 });
+    result.exchangeOk = u1.ok === true && u1.data.exchanged === '2026-05-06' && s2.data.rev > rev2 &&
+      s2.data.items.length === 1 && s2.data.items[0].card.exchanged === '2026-05-06' &&
+      updateExchange_({ id: 'M00003', exchanged: 'abc' }).error === 'bad_date' && updateExchange_({ id: 'M99999', exchanged: '2026-01-01' }).error === 'not_found';
+
+    pass = !!(result.firstOk && result.fullSyncOk && result.valueOk && result.ensureIdempotent && result.hidOk && result.revBumped &&
+      result.alsoOk && result.alsoOffOk && result.notFoundOk && result.validateOk && result.formulaSafe && result.exchangeOk);
+  } catch (err) {
+    result.error = String(err && err.stack ? err.stack : err);
+    pass = false;
+  } finally {
+    try { if (ssId) DriveApp.getFileById(ssId).setTrashed(true); } catch (e4) { Logger.log('testEditExchangeHistory: テスト用スプレッドシートの削除に失敗 ' + e4); }
+    try {
+      var sp = PropertiesService.getScriptProperties();
+      Object.keys(sp.getProperties()).forEach(function (key) { if (key.indexOf(PFX) === 0) sp.deleteProperty(key); });
+    } catch (e5) { Logger.log('testEditExchangeHistory: プロパティの削除に失敗 ' + e5); }
+    try { var cch = CacheService.getScriptCache(); opIds.forEach(function (id) { cch.remove('op:' + id); }); } catch (e6) { /* noop */ }
+    SPREADSHEET_ID = origSsId;
+    SS_CACHE_ = null; SYNC_COLS_ = null; SYNC_PROP_PREFIX_ = ''; SYNC_NEXT_ = 0; SYNC_DIRTY_ = false;
+  }
+  result.pass = pass;
+  var msg = 'testEditExchangeHistory: ' + (pass ? 'PASS' : 'FAIL') + ' ' + JSON.stringify(result);
+  Logger.log(msg);
   return result;
 }
 

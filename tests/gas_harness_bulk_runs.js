@@ -2,7 +2,7 @@
 const fs = require('fs');
 const src = fs.readFileSync('X:/projects/meishi-search/src/Code.js', 'utf8');
 const pad = (n) => (n < 10 ? '0' + n : '' + n);
-const Utilities = { formatDate(d, tz, fmt) { return fmt.replace('yyyy', d.getFullYear()).replace('MM', pad(d.getMonth() + 1)).replace('dd', pad(d.getDate())).replace('HH', pad(d.getHours())).replace('mm', pad(d.getMinutes())).replace('ss', pad(d.getSeconds())); }, sleep() {} };
+const Utilities = { formatDate(d, tz, fmt) { return fmt.replace('yyyy', d.getFullYear()).replace('MM', pad(d.getMonth() + 1)).replace('dd', pad(d.getDate())).replace('HH', pad(d.getHours())).replace('mm', pad(d.getMinutes())).replace('ss', pad(d.getSeconds())); }, sleep() {}, getUuid() { return require('crypto').randomUUID(); } };
 const Logger = { log() {} };
 const LockService = { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) };
 const props = {};
