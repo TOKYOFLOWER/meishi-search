@@ -4035,3 +4035,183 @@ function testLocalFirst() {
   console.log(msg);
   return result;
 }
+
+// ====== QR・URL の振り分け（lf-core.js の LF.qr と同一仕様。GAS は import 不可のため複製。tests/qr_links_cases.json で検証） ======
+var QR_DOMAINS_ = [
+  ['line', ['line.me', 'lin.ee']],
+  ['instagram', ['instagram.com']],
+  ['x', ['x.com', 'twitter.com']],
+  ['facebook', ['facebook.com', 'fb.com', 'fb.me']],
+  ['other', ['youtube.com', 'youtu.be', 'tiktok.com', 'linkedin.com', 'threads.net', 'threads.com', 'pinterest.com', 'note.com', 'ameblo.jp', 'lit.link', 'linktr.ee']]
+];
+var QR_SLOT_LABEL_ = { line: 'LINE', instagram: 'Instagram', x: 'X', facebook: 'Facebook', hp: 'HP', other: 'その他URL', email: 'メール', tel: '電話', mobile: '電話' };
+var QR_SLOT_ORDER_ = ['line', 'instagram', 'x', 'facebook', 'hp', 'other', 'email', 'tel', 'mobile'];
+var QR_CARD_KEY_ = { line: 'line', instagram: 'instagram', x: 'x', facebook: 'facebook', hp: 'url', other: 'otherUrls', email: 'email', tel: 'tel', mobile: 'mobile' };
+
+function qrStr_(v) { return v == null ? '' : String(v); }
+function qrNormalizeUrl_(s) {
+  s = qrStr_(s).trim();
+  if (/^https?:\/\/[^\s\/?#]/i.test(s)) return s;
+  if (/^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(s)) return 'https://' + s;
+  return '';
+}
+function qrHost_(url) {
+  var h = url.replace(/^https?:\/\//i, '').split(/[\/?#]/)[0];
+  h = h.replace(/^.*@/, '').replace(/:\d*$/, '').toLowerCase();
+  return h.replace(/^www\./, '');
+}
+function qrClassifyUrl_(url) {
+  var u = qrNormalizeUrl_(url);
+  if (!u) return '';
+  var host = qrHost_(u);
+  for (var i = 0; i < QR_DOMAINS_.length; i++) {
+    var ds = QR_DOMAINS_[i][1];
+    for (var j = 0; j < ds.length; j++) {
+      var d = ds[j];
+      if (host === d || host.length > d.length && host.slice(host.length - d.length - 1) === '.' + d) return QR_DOMAINS_[i][0];
+    }
+  }
+  return 'web';
+}
+function qrUnescape_(v) { return v.replace(/\\(.)/g, '$1'); }
+function qrSplitUnescaped_(s, sep) {
+  var out = [], cur = '';
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charAt(i);
+    if (c === '\\' && i + 1 < s.length) { cur += c + s.charAt(i + 1); i++; }
+    else if (c === sep) { out.push(cur); cur = ''; }
+    else cur += c;
+  }
+  out.push(cur);
+  return out;
+}
+function qrParsePayload_(text) {
+  var res = { urls: [], emails: [], tels: [] };
+  var seenU = {}, seenE = {}, seenT = {};
+  function addUrl(v) {
+    var u = qrNormalizeUrl_(qrStr_(v).trim());
+    if (u && !seenU[u]) { seenU[u] = 1; res.urls.push(u); }
+  }
+  function addEmail(v) {
+    v = qrStr_(v).trim();
+    if (v && !seenE[v.toLowerCase()]) { seenE[v.toLowerCase()] = 1; res.emails.push(v); }
+  }
+  function addTel(v) {
+    v = qrStr_(v).trim().replace(/^tel:/i, '');
+    var d = v.replace(/\D/g, '');
+    if (d && !seenT[d]) { seenT[d] = 1; res.tels.push(v); }
+  }
+  var t = qrStr_(text).trim();
+  if (!t) return res;
+  var m;
+  if (/^MECARD:/i.test(t)) {
+    var parts = qrSplitUnescaped_(t.slice(7), ';');
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i], k = p.indexOf(':');
+      if (k < 0) continue;
+      var key = p.slice(0, k).trim().toUpperCase(), val = qrUnescape_(p.slice(k + 1));
+      if (key === 'TEL') addTel(val); else if (key === 'EMAIL') addEmail(val); else if (key === 'URL') addUrl(val);
+    }
+  } else if (/^BEGIN:VCARD/i.test(t)) {
+    var lines = t.replace(/\r?\n[ \t]/g, '').split(/\r\n|\n|\r/);
+    for (var n = 0; n < lines.length; n++) {
+      m = /^(?:[A-Za-z0-9-]+\.)?([A-Za-z0-9-]+)(?:;[^:]*)?:(.*)$/.exec(lines[n]);
+      if (!m) continue;
+      var nm = m[1].toUpperCase(), vv = m[2].replace(/\\([,;:\\])/g, '$1');
+      if (nm === 'TEL') addTel(vv); else if (nm === 'EMAIL') addEmail(vv); else if (nm === 'URL') addUrl(vv);
+    }
+  } else if (/^mailto:/i.test(t)) {
+    var addr = t.slice(7).split('?')[0];
+    try { addr = decodeURIComponent(addr); } catch (e) { /* そのまま */ }
+    addEmail(addr);
+  } else if (/^tel:/i.test(t)) {
+    addTel(t.slice(4));
+  } else {
+    addUrl(t);
+  }
+  return res;
+}
+function qrUrlKey_(u) { return qrStr_(u).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, ''); }
+function qrDigits_(s) { return qrStr_(s).replace(/\D/g, ''); }
+function qrLines_(s) { return qrStr_(s).split(/\r?\n/).map(function (x) { return x.trim(); }).filter(function (x) { return x; }); }
+// 候補文字列を memo 末尾へ追記（memo に同じ行があれば追加しない）。{ memo, added }
+function qrAppendCandidates_(memo, cands) {
+  var have = {}, added = [];
+  qrLines_(memo).forEach(function (l) { have[l] = 1; });
+  cands.forEach(function (c) { if (!have[c]) { have[c] = 1; added.push(c); } });
+  if (!added.length) return { memo: memo, added: [] };
+  return { memo: memo + (memo ? '\n' : '') + added.join('\n'), added: added };
+}
+function qrMergeContactLinks_(existing, found, label) {
+  label = label == null ? '[QR候補]' : label;
+  var ex = {};
+  QR_SLOT_ORDER_.concat(['memo']).forEach(function (k) { ex[k] = qrStr_(existing && existing[k]); });
+  found = found || {};
+  var updates = {}, cands = [], otherList = [];
+  var exOther = qrLines_(ex.other), exOtherKeys = {};
+  exOther.forEach(function (l) { exOtherKeys[qrUrlKey_(l)] = 1; });
+  function cand(slot, v) { cands.push(label + ' ' + QR_SLOT_LABEL_[slot] + ': ' + v); }
+  function putSingle(slot, v, same) {
+    var cur = updates[slot] || ex[slot];
+    if (!cur) updates[slot] = v;
+    else if (!same(cur, v)) cand(slot, v);
+  }
+  function putOther(u) {
+    if (exOther.length) { if (!exOtherKeys[qrUrlKey_(u)]) cand('other', u); return; }
+    for (var i = 0; i < otherList.length; i++) if (qrUrlKey_(otherList[i]) === qrUrlKey_(u)) return;
+    otherList.push(u);
+  }
+  var urlSame = function (a, b) { return qrUrlKey_(a) === qrUrlKey_(b); };
+  (found.urls || []).forEach(function (u) {
+    var kind = qrClassifyUrl_(u);
+    if (kind === 'line' || kind === 'instagram' || kind === 'x' || kind === 'facebook') putSingle(kind, u, urlSame);
+    else if (kind === 'web') {
+      var cur = updates.hp || ex.hp;
+      if (!cur) updates.hp = u; else if (!urlSame(cur, u)) putOther(u);
+    } else if (kind === 'other') putOther(u);
+  });
+  (found.emails || []).forEach(function (e) {
+    e = qrStr_(e).trim();
+    if (e) putSingle('email', e, function (a, b) { return a.trim().toLowerCase() === b.trim().toLowerCase(); });
+  });
+  (found.tels || []).forEach(function (t) {
+    t = qrStr_(t).trim();
+    var d = qrDigits_(t);
+    if (!d) return;
+    if (d === qrDigits_(ex.tel) || d === qrDigits_(ex.mobile) || d === qrDigits_(updates.tel) || d === qrDigits_(updates.mobile)) return;
+    putSingle(/^0[789]0/.test(d) ? 'mobile' : 'tel', t, function (a, b) { return qrDigits_(a) === qrDigits_(b); });
+  });
+  if (otherList.length) updates.other = otherList.join('\n');
+  var ap = qrAppendCandidates_(ex.memo, cands);
+  return { updates: updates, candidates: ap.added, memo: ap.memo, changed: Object.keys(updates).length > 0 || ap.added.length > 0 };
+}
+function qrMergeQrIntoCard_(card, payloads) {
+  var out = {};
+  Object.keys(card || {}).forEach(function (k) { out[k] = card[k]; });
+  if (!payloads || !payloads.length) return out;
+  var found = { urls: [], emails: [], tels: [] };
+  payloads.forEach(function (p) {
+    var r = qrParsePayload_(p);
+    found.urls = found.urls.concat(r.urls); found.emails = found.emails.concat(r.emails); found.tels = found.tels.concat(r.tels);
+  });
+  var qr_ = qrMergeContactLinks_({}, found);
+  var cands = qr_.candidates.slice();
+  QR_SLOT_ORDER_.forEach(function (slot) {
+    if (qr_.updates[slot] === undefined) return;
+    var nv = qr_.updates[slot], key = QR_CARD_KEY_[slot], cur = qrStr_(card[key]).trim();
+    if (slot === 'other') {
+      var list = qrLines_(cur), seen = {};
+      list.forEach(function (l) { seen[qrUrlKey_(l)] = 1; });
+      qrLines_(nv).forEach(function (l) { if (!seen[qrUrlKey_(l)]) { seen[qrUrlKey_(l)] = 1; list.push(l); } });
+      out[key] = list.join('\n');
+      return;
+    }
+    var same = slot === 'email' ? cur.toLowerCase() === nv.toLowerCase()
+      : (slot === 'tel' || slot === 'mobile') ? qrDigits_(cur) === qrDigits_(nv) : qrUrlKey_(cur) === qrUrlKey_(nv);
+    if (!cur) out[key] = nv;
+    else if (!same) { out[key] = nv; cands.push('[AI候補] ' + QR_SLOT_LABEL_[slot] + ': ' + cur); }
+  });
+  var ap = qrAppendCandidates_(qrStr_(card.memo), cands);
+  if (ap.added.length) out.memo = ap.memo;
+  return out;
+}
