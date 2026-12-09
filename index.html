@@ -254,6 +254,23 @@
   .histitem{font-size:12.5px; color:var(--text); padding:7px 0; border-bottom:1px dashed var(--line);}
   .histitem:last-child{border-bottom:none;}
   .histitem .hmeta{color:var(--muted); font-size:11.5px; margin-top:2px;}
+  /* --- 交換・履歴のその場編集（詳細画面）。ニックネーム編集の見た目に合わせる --- */
+  .histitem.editable, .exdate.editable{cursor:pointer;}
+  .histitem .pen, .exdate .pen{color:var(--muted); font-size:12px; margin-left:4px;}
+  .exdate{font-size:13.5px; color:var(--text); padding:2px 0 8px; border-bottom:1px dashed var(--line); margin-bottom:2px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;}
+  .exdate .k{color:var(--muted); font-size:12px;}
+  .exdate .unset{color:var(--muted);}
+  .pedit .pe-row{margin-bottom:8px;}
+  .pedit .pe-row label{display:block; font-size:12px; color:var(--muted); margin-bottom:3px;}
+  .pedit .pe-row label.chk{display:flex; align-items:center; gap:7px; color:var(--text); font-size:13px;}
+  .pedit input[type=text], .pedit input[type=date], .pedit select, .pedit textarea{width:100%; font-size:16px; padding:6px 8px;
+      border:1px solid var(--line); border-radius:6px; background:var(--paper); font-family:inherit; box-sizing:border-box;}
+  .exdate.pedit input[type=date]{flex:1; min-width:140px; width:auto;}
+  .pedit .pe-follow{display:flex; align-items:center; gap:10px; flex-wrap:wrap;}
+  .pedit .pe-follow input[type=date]{flex:1; min-width:140px; width:auto;}
+  .pedit .pe-act{display:flex; gap:8px;}
+  .pedit .pe-act button, .exdate.pedit button{font-size:14px; padding:6px 12px; border-radius:8px; border:1px solid var(--line); background:#fff; color:var(--ink);}
+  .pedit .pe-act button.primary, .exdate.pedit button.primary{background:var(--accent); color:#fff; border-color:var(--accent);}
   .snsblock{background:#fff; padding:14px 16px; border-bottom:1px solid var(--line);}
   .snsblock h4{font-size:13px; color:var(--ink); margin:0 0 8px; display:flex; justify-content:space-between; align-items:center;}
   .snsrow{display:flex; align-items:center; justify-content:space-between; padding:8px 0; border-bottom:1px solid var(--line);}
@@ -1811,6 +1828,7 @@
   // ==================== 人物詳細 ====================
   function initPersonView(id){
     CURRENT_PERSON_ID = id;
+    PEDIT = null;
     // 一覧キャッシュ(eightAllItems、メモリ上)にあれば氏名・会社・肩書をGAS呼び出し無しで即表示
     var cachedItem = (typeof eightAllItems !== 'undefined' ? eightAllItems : []).filter(function(it){ return it.id === id; })[0];
     EL('personHead').innerHTML = cachedItem
@@ -1845,7 +1863,6 @@
     row('電話', card.telCompany); row('携帯', card.mobile); row('メール', card.email);
     row('住所', card.address || [card.pref, card.city].filter(Boolean).join(''));
     row('Web', card.url);
-    row('交換日', card.exchanged ? fmtDate(card.exchanged) : '');
     row('取込日', card.importedAt ? fmtDate(card.importedAt) : '');
     return rows.join('');
   }
@@ -1859,10 +1876,10 @@
     var siteA = siteUrl ? '<a class="act" target="_blank" rel="noopener" href="'+siteUrl+'">🌐 サイト</a>' : '<span class="act dim">🌐 サイト</span>';
     return telA+mailA+mapA+siteA;
   }
-  function histItemHtml(h){
+  function histItemHtml(h, idx){
     var meta = [fmtDate(h.contactDate), h.eventName, h.contactType].filter(Boolean).join(' ・ ');
     var follow = h.followUp ? ('要フォロー'+(h.followDate?'（'+fmtDate(h.followDate)+'）':'')) : '';
-    return '<div class="histitem">'+esc(meta)
+    return '<div class="histitem editable" data-kind="hist" data-idx="'+idx+'" role="button" tabindex="0">'+esc(meta)+PEN_HTML
       + (h.memo?'<div class="hmeta">'+esc(h.memo)+'</div>':'')
       + (follow?'<div class="hmeta">'+esc(follow)+'</div>':'')
       + '</div>';
@@ -1925,6 +1942,144 @@
     inp.onkeydown = function(e){ if(e.key==='Enter'){ e.preventDefault(); save(); } };
   }
 
+  // ---- 交換・履歴のその場編集（詳細画面）----
+  // 交換日・名刺交換エントリ・履歴の各行をタップで入力欄に切り替え、✓ で保存（lfWrite: 端末内へ即時反映→裏で送信）、
+  // × か編集欄の外をタップで取消。開ける編集は1つだけ。match には編集開始時点の端末内の値を入れる（サーバーは hid → match の順で特定）。
+  var PEDIT = null; // {kind:'exdate'|'ex'|'hist', idx, snap:{hid,date,type,match}, orig}
+  var PEN_HTML = '<span class="pen" aria-hidden="true">✎</span>';
+  function pEditSnap_(h){
+    return { hid:h.id||'', date:h.contactDate, type:h.contactType,
+             match:{ contactDate:h.contactDate, eventName:h.eventName, contactType:h.contactType, createdAt:h.createdAt } };
+  }
+  function pEditActHtml_(){
+    return '<button type="button" class="primary pe-ok" aria-label="保存">✓ 保存</button><button type="button" class="pe-cancel" aria-label="取消">× 取消</button>';
+  }
+  function pEditFormHtml_(kind, h){
+    var row = function(l, inner){ return '<div class="pe-row"><label>'+l+'</label>'+inner+'</div>'; };
+    var html = row('日付', '<input type="date" class="pe-date" value="'+esc(LFCore.isoDate(h.contactDate)||'')+'">')
+      + row('イベント名', '<input type="text" class="pe-event" list="eventNamesList" maxlength="100" autocomplete="off" value="'+esc(h.eventName)+'">');
+    if(kind === 'hist'){
+      var types = CONTACT_TYPES.indexOf(h.contactType) >= 0 ? CONTACT_TYPES : CONTACT_TYPES.concat([h.contactType]); // 現在値がリストに無ければ足す
+      html += row('種別', '<select class="pe-type">'+types.map(function(t){
+        return '<option value="'+esc(t)+'"'+(t===h.contactType?' selected':'')+'>'+esc(t||'(未設定)')+'</option>'; }).join('')+'</select>');
+    }
+    html += row('メモ', '<textarea class="pe-memo" rows="2" maxlength="2000">'+esc(h.memo)+'</textarea>');
+    if(kind === 'hist'){
+      html += '<div class="pe-row pe-follow"><label class="chk"><input type="checkbox" class="pe-fu"'+(h.followUp?' checked':'')+'> 要フォロー</label>'
+        + '<input type="date" class="pe-fd" aria-label="フォロー日" value="'+esc(LFCore.isoDate(h.followDate)||'')+'"></div>';
+    }
+    return html + '<div class="pe-act">'+pEditActHtml_()+'</div>';
+  }
+  function pExDateHtml_(card){
+    var iso = LFCore.isoDate(card.exchanged) || '';
+    if(PEDIT && PEDIT.kind === 'exdate'){
+      return '<div class="exdate pedit"><span class="k">交換日</span><input type="date" class="pe-date" aria-label="交換日" value="'+esc(iso)+'">'+pEditActHtml_()+'</div>';
+    }
+    return '<div class="exdate editable" data-kind="exdate" role="button" tabindex="0"><span class="k">交換日</span>'
+      + (iso ? '<span>'+esc(fmtDate(iso))+'</span>' : '<span class="unset">未設定</span>') + PEN_HTML + '</div>';
+  }
+  // 交換ブロック・履歴ブロックの1行。編集中の行は入力欄、それ以外は表示（タップで編集）
+  function pItemHtml_(h, idx, kind){
+    if(PEDIT && PEDIT.kind === kind && PEDIT.idx === idx){
+      return '<div class="histitem pedit">'+pEditFormHtml_(kind, h)+'</div>';
+    }
+    var attrs = ' class="histitem editable" data-kind="'+kind+'" data-idx="'+idx+'" role="button" tabindex="0"';
+    if(kind === 'ex'){
+      return '<div'+attrs+'>'+esc(h.label)+PEN_HTML+(h.memo?'<div class="hmeta">'+esc(h.memo)+'</div>':'')+'</div>';
+    }
+    return histItemHtml(h, idx);
+  }
+  // 人物情報・交換・履歴の3ブロックを端末内データ（LF.recs）から描き直す（CRM フォームなど他の部分は触らない）
+  function renderPersonBlocks_(id){
+    var rec = LF.recs[id]; if(!rec || rec.deleted) return;
+    var d = LFCore.personData(rec), hs = d.histories || [];
+    var exIdx = []; hs.forEach(function(h, i){ if(h.contactType === '名刺交換') exIdx.push(i); });
+    var none = '<div class="histitem" style="border:none;color:var(--muted);">記録なし</div>';
+    EL('personInfo').innerHTML = personInfoHtml(d.card);
+    EL('personExchangeBlock').innerHTML = '<h4>交換</h4>' + pExDateHtml_(d.card)
+      + (exIdx.length ? exIdx.map(function(i){ return pItemHtml_(hs[i], i, 'ex'); }).join('') : none);
+    EL('personHistBlock').innerHTML = '<h4>履歴</h4>' + (hs.length ? hs.map(function(h, i){ return pItemHtml_(h, i, 'hist'); }).join('') : none);
+  }
+  function pEditOpen_(kind, idx){
+    var id = CURRENT_PERSON_ID, rec = LF.recs[id];
+    if(!rec || rec.deleted) return;
+    if(kind === 'exdate'){
+      PEDIT = { kind:kind, orig:LFCore.isoDate(rec.card.exchanged) || '' };
+    } else {
+      var h = rec.histories[idx]; if(!h) return;
+      PEDIT = { kind:kind, idx:idx, snap:pEditSnap_(h), orig:JSON.parse(JSON.stringify(h)) };
+    }
+    renderPersonBlocks_(id);
+    var f = document.querySelector('.pedit .pe-event') || document.querySelector('.pedit .pe-date');
+    if(f && kind !== 'exdate'){ try { f.focus(); } catch(e){} }
+  }
+  function pEditCancel_(){
+    if(!PEDIT) return;
+    PEDIT = null;
+    if(CURRENT_PERSON_ID) renderPersonBlocks_(CURRENT_PERSON_ID);
+  }
+  function pEditSave_(){
+    if(!PEDIT) return;
+    var id = CURRENT_PERSON_ID, rec = LF.recs[id], ed = document.querySelector('.pedit');
+    if(!rec || rec.deleted || !ed){ pEditCancel_(); return; }
+    var q = function(c){ return ed.querySelector(c); };
+    var nm = (CURRENT_PERSON_INFO || {}).name || '';
+    if(PEDIT.kind === 'exdate'){
+      var xv = q('.pe-date').value;
+      if(!xv){ toast(LF_ERR_MSG.bad_date); return; }
+      if(xv === PEDIT.orig){ pEditCancel_(); return; }
+      if(!lfWrite('updateExchange', { id:id, exchanged:xv }, '交換日: '+nm)) return;
+      PEDIT = null; renderPersonBlocks_(id);
+      toast('交換日を保存しました');
+      return;
+    }
+    var o = PEDIT.orig, s = PEDIT.snap, f = {};
+    var dv = q('.pe-date').value;
+    if(!dv){ toast(LF_ERR_MSG.bad_date); return; }
+    if(dv !== o.contactDate) f.contactDate = dv;
+    var ev = q('.pe-event').value.trim(); if(ev !== o.eventName) f.eventName = ev;
+    var mv = q('.pe-memo').value.trim(); if(mv !== o.memo) f.memo = mv;
+    if(PEDIT.kind === 'hist'){
+      var tv = q('.pe-type').value; if(tv !== o.contactType) f.contactType = tv;
+      var fu = q('.pe-fu').checked; if(fu !== !!o.followUp) f.followUp = fu;
+      var fdv = q('.pe-fd').value; if(fdv !== (o.followDate || '')) f.followDate = fdv;
+    }
+    if(!Object.keys(f).length){ pEditCancel_(); return; }
+    var body = { contactId:id, match:s.match, fields:f };
+    if(s.hid) body.hid = s.hid;
+    // 元が名刺交換で、その日付が名刺の交換日と同じなら、交換日も一緒に動かす
+    if(f.contactDate && s.type === '名刺交換' && LFCore.isoDate(rec.card.exchanged) === s.date) body.alsoExchanged = true;
+    if(!lfWrite('updateHistory', body, '履歴の編集: '+nm)) return;
+    if(f.eventName){ // 新しいイベント名は候補（datalist）へ即追加
+      var dl = EL('eventNamesList');
+      if(!Array.prototype.some.call(dl.options, function(op){ return op.value === f.eventName; })) dl.insertAdjacentHTML('beforeend', '<option value="'+esc(f.eventName)+'">');
+    }
+    PEDIT = null; renderPersonBlocks_(id);
+    toast('保存しました');
+  }
+  function pEditBlockClick_(e){
+    var t = e.target; if(!t || !t.closest) return;
+    if(t.closest('.pe-ok')){ pEditSave_(); return; }
+    if(t.closest('.pe-cancel')){ pEditCancel_(); return; }
+    if(t.closest('.pedit')) return;
+    var it = t.closest('.editable'); if(!it) return;
+    pEditOpen_(it.getAttribute('data-kind'), parseInt(it.getAttribute('data-idx'), 10));
+  }
+  function pEditBlockKey_(e){
+    var t = e.target; if(!t || !t.closest) return;
+    if(e.key === 'Escape' && t.closest('.pedit')){ e.preventDefault(); pEditCancel_(); return; }
+    if(e.key === 'Enter' && t.closest('.pedit') && t.tagName !== 'TEXTAREA' && t.tagName !== 'BUTTON'){ e.preventDefault(); pEditSave_(); return; }
+    if((e.key === 'Enter' || e.key === ' ') && t.classList && t.classList.contains('editable')){ e.preventDefault(); pEditBlockClick_(e); }
+  }
+  ['personExchangeBlock', 'personHistBlock'].forEach(function(bid){ EL(bid).onclick = pEditBlockClick_; EL(bid).onkeydown = pEditBlockKey_; });
+  // 編集欄・編集できる行の外をタップしたら取消
+  document.addEventListener('click', function(e){
+    if(!PEDIT) return;
+    var t = e.target;
+    if(t && t.closest && t.closest('.pedit, .editable')) return;
+    pEditCancel_();
+  });
+
   function renderPerson(id, data){
     var card=data.card, crm=data.crm, sns=data.sns, histories=data.histories||[];
     CURRENT_PERSON_INFO = { name:card.name, company:card.company };
@@ -1932,15 +2087,9 @@
       + '<div class="sub3">'+esc([card.company, card.dept, card.title].filter(Boolean).join(' / '))+'</div>'
       + '<div class="nickrow" id="nickRow"></div>';
     renderNickRow_(id, crm.nickname || '', false);
-    EL('personInfo').innerHTML = personInfoHtml(card);
     EL('personActs').innerHTML = personActsHtml(card);
-    var exList = histories.filter(function(h){ return h.contactType==='名刺交換'; });
-    EL('personExchangeBlock').innerHTML = '<h4>交換</h4>' + (exList.length
-      ? exList.map(function(h){ return '<div class="histitem">'+esc(h.label)+'</div>'; }).join('')
-      : '<div class="histitem" style="border:none;color:var(--muted);">記録なし</div>');
-    EL('personHistBlock').innerHTML = '<h4>履歴</h4>' + (histories.length
-      ? histories.map(histItemHtml).join('')
-      : '<div class="histitem" style="border:none;color:var(--muted);">記録なし</div>');
+    PEDIT = null;
+    renderPersonBlocks_(id); // 人物情報・交換（交換日と名刺交換の記録）・履歴。タップで編集できる
     EL('personSnsBlock').innerHTML = snsBlockHtml(sns);
     document.getElementById('personSnsLinkBtn').onclick = function(){ location.hash='#sns/'+id; };
     EL('personFormBox').innerHTML = buildCrmFormHtml(crm);
@@ -2081,6 +2230,7 @@
 </script>
 <script>
   // ==================== モックモード（?mock=1 のみ有効。本番挙動には影響しない） ====================
+  var MOCK_HSEQ = 0; // モック用: 履歴 id の連番
   var MOCK_TRASH = {}, MOCK_VER = 1, MOCK_REV = 0; // モック用: ゴミ箱(id→deletedAt)・一覧version・sync の rev
   var MOCK_DB = { persons: [
     { card:{ id:'M00001', company:'株式会社ABC商事', dept:'営業部', title:'代表取締役', roleLevel:'経営者', name:'田中太郎', industry:'IT', email:'tanaka@abc.co.jp', postal:'100-0001', pref:'東京都', city:'千代田区', address:'東京都千代田区1-1-1', telCompany:'03-1111-2222', mobile:'090-1111-2222', fax:'', url:'https://abc-example.co.jp', exchanged:'2026-09-05', importedAt:'2026-09-08', batchId:'eight-20260908-0900', biko:'' },
@@ -2142,6 +2292,8 @@
     if(p.histories.length){
       rec.histories = p.histories.map(function(h){
         var o = {};
+        if(!h.id) h.id = 'hm' + (++MOCK_HSEQ);
+        o.id = h.id;
         ['contactDate','eventName','contactType','memo','followDate','createdAt'].forEach(function(k){ if(h[k]) o[k] = h[k]; });
         if(h.followUp) o.followUp = true;
         return o;
@@ -2256,6 +2408,26 @@
           memo:body.memo||'', followUp:!!body.followUp, followDate:body.followDate||'', createdAt:todayStr()+' 12:00:00', label:label1 });
       }
       return {ok:true, data:{ created:!dup, duplicate:dup, label:label1 }};
+    }
+    if(action==='updateHistory'){
+      var pu = findMockPerson(body.contactId||body.id); if(!pu) return {ok:false, error:'not_found'};
+      var hu = null, mt = body.match||{};
+      pu.histories.forEach(function(h){ if(!hu && body.hid && h.id===body.hid) hu = h; });
+      pu.histories.forEach(function(h){ if(!hu && h.contactDate===mt.contactDate && (h.eventName||'')===(mt.eventName||'') && (h.contactType||'')===(mt.contactType||'') && (h.createdAt||'')===(mt.createdAt||'')) hu = h; });
+      if(!hu) return {ok:false, error:'history_not_found'};
+      var uf = body.fields||{}, od = hu.contactDate, ot = hu.contactType;
+      ['contactDate','eventName','contactType','memo','followUp','followDate'].forEach(function(k){ if(k in uf) hu[k] = uf[k]; });
+      hu.label = formatMockLabel(hu.eventName, hu.contactDate);
+      var exu = false;
+      if(body.alsoExchanged && uf.contactDate && uf.contactDate!==od && ot==='名刺交換' && pu.card.exchanged===od){ pu.card.exchanged = uf.contactDate; exu = true; }
+      MOCK_VER++;
+      return {ok:true, data:{ hid:hu.id||'', exchangedUpdated:exu }};
+    }
+    if(action==='updateExchange'){
+      var px = findMockPerson(body.id); if(!px) return {ok:false, error:'not_found'};
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(String(body.exchanged||''))) return {ok:false, error:'bad_date'};
+      px.card.exchanged = body.exchanged; MOCK_VER++;
+      return {ok:true, data:{ id:px.card.id, exchanged:px.card.exchanged }};
     }
     if(action==='tags'){
       var cnt = {};
@@ -3095,7 +3267,8 @@
   var PERF = {}; // 計測用（sync / search / bootMs）。STEP6 で画面に出す
   var LF_WIPING = false;
   var LF_ERR_MSG = {
-    bad_date:'日付を確認してください', bad_event:'イベント名を入力してください', too_long:'ニックネームは50文字以内にしてください',
+    bad_date:'日付を確認してください', bad_event:'イベント名を入力してください', too_long:'入力が長すぎます（ニックネーム50・イベント名100・メモ2000文字まで）',
+    history_not_found:'他の端末で変更された可能性があります。同期後にもう一度編集してください', no_fields:'変更する項目がありません', missing_id:'対象がありません',
     bad_url:'https:// から始まる URL を入力してください', bad_domain:'このSNSのドメインではありません', bad_platform:'SNSの種類を確認してください',
     missing_ids:'対象がありません'
   };
@@ -3333,7 +3506,7 @@
   // lfWrite は端末内へ即時反映して outbox に積むところまでを同期で行い、送信は lfKick_ が裏で順に行う（同時に1件・同じ名刺の順序を守る）。
   // LF.pending[id] = outbox に載っている操作の件数（その名刺は sync で上書きしない）。
   LF.outbox = []; LF.sending = false; LF.backoffScale = 1; LF.kickTimer = null; LF.outboxSeq = 1;
-  var LF_REJECT = ['not_found', 'deleted', 'missing_id', 'missing_ids', 'bad_date', 'bad_event', 'bad_platform', 'bad_url', 'bad_domain', 'too_long', 'missing_required', 'unknown_action'];
+  var LF_REJECT = ['not_found', 'deleted', 'missing_id', 'missing_ids', 'bad_date', 'bad_event', 'bad_platform', 'bad_url', 'bad_domain', 'too_long', 'missing_required', 'unknown_action', 'history_not_found', 'no_fields'];
   var LF_MAX_ATTEMPTS = 5;
   function lfOutboxCount_(){ return LF.outbox.length; }
   try { Object.defineProperty(PERF, 'outbox', { get: lfOutboxCount_, enumerable: true }); } catch(e){}

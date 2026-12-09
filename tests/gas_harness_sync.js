@@ -406,7 +406,7 @@ r = api2({ action: 'savePerson', id: 'M00065', opId: 'bad id with space!', crm: 
 check('opId に不正文字があっても実行はされる', r.ok === true && memoOf('M00065') === 'A', J(r));
 api2({ action: 'listLite', opId: 'op-test-ffff6666' });
 check('opId 対象外の action（listLite 等）はキャッシュに残さない', !('op:op-test-ffff6666' in cacheStore), '');
-check('OP_ACTIONS の内容', g.OP_ACTIONS.join() === 'savePerson,updateNickname,markOrganized,addContact,snsMarkChecked,snsSave,snsRemove,bulkContactApply,deleteCards,restoreCards', g.OP_ACTIONS.join());
+check('OP_ACTIONS の内容', g.OP_ACTIONS.join() === 'savePerson,updateNickname,markOrganized,addContact,snsMarkChecked,snsSave,snsRemove,bulkContactApply,deleteCards,restoreCards,updateHistory,updateExchange', g.OP_ACTIONS.join());
 const opDel = 'op-test-gggg7777';
 api2({ action: 'deleteCards', ids: ['M00066'], opId: opDel });
 api2({ action: 'restoreCards', ids: ['M00066'] });

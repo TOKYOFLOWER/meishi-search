@@ -7,7 +7,8 @@ const Utilities = {
     const y = d.getFullYear(), M = pad(d.getMonth() + 1), D = pad(d.getDate()), h = pad(d.getHours()), m = pad(d.getMinutes()), s = pad(d.getSeconds());
     return fmt.replace('yyyy', y).replace('MM', M).replace('dd', D).replace('HH', h).replace('mm', m).replace('ss', s);
   },
-  sleep() {}
+  sleep() {},
+  getUuid() { return require('crypto').randomUUID(); }
 };
 const logs = [];
 const Logger = { log: (x) => logs.push(String(x)) };

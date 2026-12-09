@@ -12,7 +12,8 @@ function createGasEnv(data, opts) {
       return fmt.replace('yyyy', d.getFullYear()).replace('MM', pad(d.getMonth() + 1)).replace('dd', pad(d.getDate()))
         .replace('HH', pad(d.getHours())).replace('mm', pad(d.getMinutes())).replace('ss', pad(d.getSeconds()));
     },
-    sleep: function () {}
+    sleep: function () {},
+    getUuid: function () { return require('crypto').randomUUID(); }
   };
   var Logger = { log: function () {} };
   var props = {};
@@ -26,6 +27,7 @@ function createGasEnv(data, opts) {
     get: function (k) { return k in cache ? cache[k] : null; }, put: function (k, v) { cache[k] = String(v); },
     remove: function (k) { delete cache[k]; }, removeAll: function (ks) { ks.forEach(function (k) { delete cache[k]; }); } }; } };
   var LockService = { getScriptLock: function () { return { waitLock: function () {}, releaseLock: function () {} }; } };
+  function makeSs() {
   var sheets = {};
   function makeSheet(name) {
     var s = { name: name, data: [], frozen: 0 };
@@ -41,6 +43,7 @@ function createGasEnv(data, opts) {
           return this;
         },
         setValue: function (x) { return this.setValues([[x]]); },
+        getValue: function () { return this.getValues()[0][0]; },
         setNumberFormat: function () { return this; }
       };
     }
@@ -59,14 +62,22 @@ function createGasEnv(data, opts) {
     return s;
   }
   var ss = { getSheetByName: function (n) { return sheets[n] || null; }, insertSheet: function (n) { return (sheets[n] = makeSheet(n)); } };
+  return { sheets: sheets, ss: ss, makeSheet: makeSheet };
+  }
+  var main = makeSs(), sheets = main.sheets, ss = main.ss, makeSheet = main.makeSheet;
+  var created = {}, trashed = [];
   var put = function (name, header, rows) { var sh = (sheets[name] = makeSheet(name)); sh.data.push(header.slice()); rows.forEach(function (r) { sh.data.push(r.slice()); }); };
   put('名刺DB', data.cardHeader, data.cards); put('人物管理', data.personHeader, data.persons); put('接触履歴', data.histHeader, data.hist);
-  var SpreadsheetApp = { openById: function () { return ss; }, flush: function () {} };
+  var SpreadsheetApp = {
+    openById: function (id) { return created[id] ? created[id].ss : ss; }, flush: function () {},
+    create: function () { var t = makeSs(), id = 'TESTSS' + Object.keys(created).length; created[id] = t; return { getId: function () { return id; }, insertSheet: t.ss.insertSheet, getSheetByName: t.ss.getSheetByName }; }
+  };
+  var DriveApp = { getFileById: function (id) { return { setTrashed: function () { trashed.push(id); } }; } };
   var src = fs.readFileSync(path.join(__dirname, '..', 'src', 'Code.js'), 'utf8');
   var api = new Function('SpreadsheetApp', 'Utilities', 'Logger', 'LockService', 'PropertiesService', 'CacheService', 'DriveApp', 'UrlFetchApp', 'ContentService', 'ScriptApp',
-    src + '\nreturn { computeStats_, getNewCards_, getFilters, getTags_, getEventNames_, getPerson_, searchCards, searchText_, sync_, savePersonToSheet_, bulkContactPreview_, resolveBulkTargets_, snsSearchLinks_, qrNormalizeUrl_, qrClassifyUrl_, qrParsePayload_, qrMergeContactLinks_, qrMergeQrIntoCard_ };');
-  var g = api(SpreadsheetApp, Utilities, Logger, LockService, PropertiesService, CacheService, {}, {}, {}, {});
-  return { g: g, sheets: sheets, props: props };
+    src + '\nreturn { computeStats_, getNewCards_, getFilters, getTags_, getEventNames_, getPerson_, searchCards, searchText_, sync_, savePersonToSheet_, bulkContactPreview_, resolveBulkTargets_, snsSearchLinks_, route_, runWithOpId_, updateHistory_, updateExchange_, ensureHistoryIds_, migrateHistoryIds, addContactToSheet_, bulkContactApply_, testEditExchangeHistory, qrNormalizeUrl_, qrClassifyUrl_, qrParsePayload_, qrMergeContactLinks_, qrMergeQrIntoCard_ };');
+  var g = api(SpreadsheetApp, Utilities, Logger, LockService, PropertiesService, CacheService, DriveApp, {}, {}, {});
+  return { g: g, sheets: sheets, props: props, created: created, trashed: trashed };
 }
 
 module.exports = { createGasEnv: createGasEnv };
