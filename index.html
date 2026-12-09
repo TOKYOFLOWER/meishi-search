@@ -798,6 +798,7 @@
   function pad(n){ return (n<10?'0':'')+n; }
   function todayStr(){ var d=new Date(); return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()); }
   function fmtDate(iso){ if(!iso) return ''; return String(iso).slice(0,10).replace(/-/g,'/'); }
+  function otherUrlList(v){ return String(v == null ? '' : v).split(/\r?\n/).map(function(x){ return x.trim(); }).filter(function(x){ return x; }); }
   function safeUrl(u){ return (u && /^https?:\/\//.test(String(u))) ? esc(u) : ''; }
 
   // ---- 処理中オーバーレイ（カウンタ方式・ネスト可） ----
@@ -1868,12 +1869,24 @@
   }
   function snsBlockHtml(sns){
     sns = sns||{};
-    var rows = PLATFORM_ORDER.map(function(p){
-      var url = sns[p+'Url'];
+    var lineU = safeUrl(sns.lineUrl);
+    var lineRow = '<div class="snsrow"><span class="platform">LINE</span>'
+      + (lineU ? '<a class="snsbtn" target="_blank" rel="noopener" href="'+lineU+'">LINE</a>' : '<span class="unset">未確認</span>')+'</div>';
+    var rows = lineRow + PLATFORM_ORDER.map(function(p){
       var label = PLATFORM_LABELS[p];
-      var u = safeUrl(url);
-      var link = u ? '<a class="snsbtn" target="_blank" rel="noopener" href="'+u+'">'+esc(label)+'</a>' : '<span class="unset">未確認</span>';
-      return '<div class="snsrow"><span class="platform">'+esc(label)+'</span>'+link+'</div>';
+      var link;
+      if(p === 'other'){
+        // その他URL（otherSnsUrl）は改行区切りで複数。各行を安全なURLだけリンクにする
+        var links = otherUrlList(sns.otherSnsUrl).map(function(x){
+          var ou = safeUrl(x);
+          return ou ? '<a class="snsbtn" target="_blank" rel="noopener" href="'+ou+'" style="display:block;word-break:break-all;margin:2px 0;">'+esc(x)+'</a>' : '';
+        }).join('');
+        link = links || '<span class="unset">未確認</span>';
+      } else {
+        var u = safeUrl(sns[p+'Url']);
+        link = u ? '<a class="snsbtn" target="_blank" rel="noopener" href="'+u+'">'+esc(label)+'</a>' : '<span class="unset">未確認</span>';
+      }
+      return '<div class="snsrow"><span class="platform">'+esc(label)+'</span><span>'+link+'</span></div>';
     }).join('');
     var checkedBadge = sns.snsCheckedAt ? '<span class="badge done">SNS確認済み</span>' : '<span class="badge">SNS未確認</span>';
     return '<h4>SNS '+checkedBadge+'</h4>' + rows + '<button type="button" class="sectionbtn" id="personSnsLinkBtn" style="margin:12px 0 0;">SNSを探す</button>';
@@ -1994,10 +2007,10 @@
     sns = sns||{};
     var any=false;
     var html = PLATFORM_ORDER.map(function(p){
-      var url = sns[p+'Url'];
-      if(!url) return '';
+      var urls = p === 'other' ? otherUrlList(sns.otherSnsUrl) : (sns[p+'Url'] ? [String(sns[p+'Url'])] : []);
+      if(!urls.length) return '';
       any=true;
-      return '<div class="candrow"><div class="candinfo"><b>'+esc(PLATFORM_LABELS[p])+'</b><div>'+esc(url)+'</div></div>'
+      return '<div class="candrow"><div class="candinfo"><b>'+esc(PLATFORM_LABELS[p])+'</b>'+urls.map(function(u){ return '<div style="word-break:break-all;">'+esc(u)+'</div>'; }).join('')+'</div>'
         + '<button type="button" class="candbtn removebtn snsRemoveBtn" data-platform="'+esc(p)+'">解除</button></div>';
     }).join('');
     EL('snsCurrentBody').innerHTML = any ? html : '<div class="dimtext">確定済みのSNSはまだありません</div>';
@@ -2072,23 +2085,23 @@
   var MOCK_DB = { persons: [
     { card:{ id:'M00001', company:'株式会社ABC商事', dept:'営業部', title:'代表取締役', roleLevel:'経営者', name:'田中太郎', industry:'IT', email:'tanaka@abc.co.jp', postal:'100-0001', pref:'東京都', city:'千代田区', address:'東京都千代田区1-1-1', telCompany:'03-1111-2222', mobile:'090-1111-2222', fax:'', url:'https://abc-example.co.jp', exchanged:'2026-09-05', importedAt:'2026-09-08', batchId:'eight-20260908-0900', biko:'' },
       crm:{ organized:false, importance:'高', relationship:'初対面', tags:['経営者','要フォロー'], needs:'新規取引先探し', canIntroduce:'', wantIntroduce:'', nextAction:'', nextActionDate:'', memo:'' },
-      sns:{ facebookUrl:'', instagramUrl:'', linkedinUrl:'', xUrl:'', youtubeUrl:'', otherSnsUrl:'', snsCheckedAt:'' },
+      sns:{ facebookUrl:'', instagramUrl:'', linkedinUrl:'', xUrl:'', youtubeUrl:'', otherSnsUrl:'', lineUrl:'', snsCheckedAt:'' },
       histories:[ { contactDate:'2026-09-05', eventName:'守成 青山デイライト', contactType:'名刺交換', memo:'', followUp:false, followDate:'', createdAt:'2026-09-08 09:00:00', label:'守成 青山デイライト 260905' } ] },
     { card:{ id:'M00002', company:'合同会社フローラ', dept:'', title:'マネージャー', roleLevel:'管理職', name:'佐藤花子', industry:'花卉・園芸', email:'sato@flora.example.com', postal:'150-0001', pref:'東京都', city:'渋谷区', address:'東京都渋谷区2-2-2', telCompany:'03-2222-3333', mobile:'', fax:'', url:'', exchanged:'', importedAt:'2026-09-08', batchId:'eight-20260908-0900', biko:'' },
       crm:{ organized:true, importance:'中', relationship:'知人', tags:['花需要'], needs:'', canIntroduce:'', wantIntroduce:'', nextAction:'', nextActionDate:'', memo:'花の定期便に興味あり' },
-      sns:{ facebookUrl:'https://facebook.com/flora.sato', instagramUrl:'', linkedinUrl:'', xUrl:'', youtubeUrl:'', otherSnsUrl:'', snsCheckedAt:'2026-09-08 10:00:00' },
+      sns:{ facebookUrl:'https://facebook.com/flora.sato', instagramUrl:'', linkedinUrl:'', xUrl:'', youtubeUrl:'', otherSnsUrl:'', lineUrl:'', snsCheckedAt:'2026-09-08 10:00:00' },
       histories:[] },
     { card:{ id:'M00003', company:'株式会社EC総研', dept:'マーケティング部', title:'部長', roleLevel:'管理職', name:'鈴木一郎', industry:'EC・通販', email:'suzuki@ecsoken.example.com', postal:'160-0001', pref:'東京都', city:'新宿区', address:'東京都新宿区3-3-3', telCompany:'03-3333-4444', mobile:'090-3333-4444', fax:'', url:'https://ecsoken.example.com', exchanged:'2026-09-06', importedAt:'2026-09-07', batchId:'eight-20260907-1800', biko:'' },
       crm:{ organized:false, importance:'', relationship:'', tags:[], needs:'', canIntroduce:'', wantIntroduce:'', nextAction:'', nextActionDate:'', memo:'' },
-      sns:{ facebookUrl:'', instagramUrl:'', linkedinUrl:'', xUrl:'', youtubeUrl:'', otherSnsUrl:'', snsCheckedAt:'' },
+      sns:{ facebookUrl:'', instagramUrl:'', linkedinUrl:'', xUrl:'', youtubeUrl:'', otherSnsUrl:'', lineUrl:'', snsCheckedAt:'' },
       histories:[ { contactDate:'2026-09-06', eventName:'異業種交流会', contactType:'名刺交換', memo:'', followUp:false, followDate:'', createdAt:'2026-09-07 18:00:00', label:'異業種交流会 260906' } ] },
     { card:{ id:'M00004', company:'個人事業主 山本', dept:'', title:'代表', roleLevel:'経営者', name:'山本次郎', industry:'士業', email:'', postal:'', pref:'神奈川県', city:'横浜市', address:'神奈川県横浜市4-4-4', telCompany:'', mobile:'080-4444-5555', fax:'', url:'', exchanged:'', importedAt:'2026-09-09', batchId:'eight-20260909-0800', biko:'' },
       crm:{ organized:false, importance:'', relationship:'', tags:[], needs:'', canIntroduce:'', wantIntroduce:'', nextAction:'', nextActionDate:'', memo:'' },
-      sns:{ facebookUrl:'', instagramUrl:'', linkedinUrl:'', xUrl:'', youtubeUrl:'', otherSnsUrl:'', snsCheckedAt:'' },
+      sns:{ facebookUrl:'', instagramUrl:'', linkedinUrl:'', xUrl:'', youtubeUrl:'', otherSnsUrl:'', lineUrl:'', snsCheckedAt:'' },
       histories:[] },
     { card:{ id:'M00005', company:'株式会社AIソリューションズ', dept:'開発部', title:'CTO', roleLevel:'役員', name:'高橋美咲', industry:'IT', email:'takahashi@ai-sol.example.com', postal:'', pref:'東京都', city:'港区', address:'東京都港区5-5-5', telCompany:'03-5555-6666', mobile:'', fax:'', url:'https://ai-sol.example.com', exchanged:'2026-09-05', importedAt:'2026-09-08', batchId:'eight-20260908-0900', biko:'' },
       crm:{ organized:false, importance:'高', relationship:'紹介者', tags:['AI','協業候補'], needs:'', canIntroduce:'', wantIntroduce:'', nextAction:'', nextActionDate:'', memo:'' },
-      sns:{ facebookUrl:'', instagramUrl:'', linkedinUrl:'https://linkedin.com/in/misaki-takahashi', xUrl:'', youtubeUrl:'', otherSnsUrl:'', snsCheckedAt:'2026-09-08 11:00:00' },
+      sns:{ facebookUrl:'', instagramUrl:'', linkedinUrl:'https://linkedin.com/in/misaki-takahashi', xUrl:'', youtubeUrl:'', otherSnsUrl:'', lineUrl:'', snsCheckedAt:'2026-09-08 11:00:00' },
       histories:[ { contactDate:'2026-09-05', eventName:'守成 青山デイライト', contactType:'名刺交換', memo:'', followUp:true, followDate:'2026-09-15', createdAt:'2026-09-08 09:00:00', label:'守成 青山デイライト 260905' } ] }
   ]};
   // モック用の極小PNG（1x1px）。cardImage の image データとして使い回す
@@ -3519,7 +3532,9 @@
     { k:'company', l:'会社名' }, { k:'name', l:'氏名' }, { k:'kana', l:'ふりがな' },
     { k:'department', l:'部署' }, { k:'title', l:'役職' }, { k:'email', l:'メール', t:'email' },
     { k:'tel', l:'電話', t:'tel' }, { k:'mobile', l:'携帯', t:'tel' }, { k:'fax', l:'FAX', t:'tel' },
-    { k:'postal', l:'郵便番号' }, { k:'address', l:'住所' }, { k:'url', l:'URL', t:'url' }, { k:'memo', l:'メモ', area:true }
+    { k:'postal', l:'郵便番号' }, { k:'address', l:'住所' }, { k:'url', l:'HP', t:'url' },
+    { k:'line', l:'LINE', t:'url' }, { k:'instagram', l:'Instagram', t:'url' }, { k:'x', l:'X', t:'url' }, { k:'facebook', l:'Facebook', t:'url' },
+    { k:'otherUrls', l:'その他URL（改行区切り）', area:true }, { k:'memo', l:'メモ', area:true }
   ];
   var scanSession = null;    // 撮影中 {mode,date,event,cont,side,front,back,count,portrait,fallback}
   var scanStream = null;
@@ -3708,6 +3723,67 @@
     cv.getContext('2d').drawImage(src, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
     return cv;
   }
+  // ---- QRコード読取（撮影した表・裏の切出し画像から。失敗・2秒超過は [] で撮影のテンポを落とさない）----
+  var scanBd;   // undefined=未判定 / null=BarcodeDetector 不可 / 使えるなら detector
+  async function scanBarcodeDetector(){
+    if(scanBd !== undefined) return scanBd;
+    scanBd = null;
+    try {
+      if(window.BarcodeDetector){
+        var fm = await window.BarcodeDetector.getSupportedFormats();
+        if(fm.indexOf('qr_code') >= 0){ scanBd = new window.BarcodeDetector({ formats:['qr_code'] }); }
+      }
+    } catch(e){}
+    return scanBd;
+  }
+  var scanJsQrP = null;
+  function scanLoadJsQr(){   // jsQR は BarcodeDetector が使えない時だけ、初回に読み込む
+    if(window.jsQR) return Promise.resolve(window.jsQR);
+    if(!scanJsQrP){
+      scanJsQrP = new Promise(function(resolve, reject){
+        var s = document.createElement('script');
+        s.src = 'vendor/jsQR.js';
+        s.onload = function(){ resolve(window.jsQR); };
+        s.onerror = function(){ scanJsQrP = null; reject(new Error('jsQR')); };
+        document.head.appendChild(s);
+      });
+    }
+    return scanJsQrP;
+  }
+  async function scanDecodeQrRaw(cv){
+    var bd = await scanBarcodeDetector();
+    if(bd){
+      var found = (await bd.detect(cv)).map(function(x){ return x.rawValue; }).filter(function(x){ return x; });
+      if(found.length) return found;
+    }
+    var jsQR = await scanLoadJsQr();
+    var cands = [cv];
+    if(Math.max(cv.width, cv.height) < 1000){   // 小さい切出しは2倍に拡大して1回だけ再試行
+      var big = document.createElement('canvas');
+      big.width = cv.width*2; big.height = cv.height*2;
+      big.getContext('2d').drawImage(cv, 0, 0, big.width, big.height);
+      cands.push(big);
+    }
+    for(var i = 0; i < cands.length; i++){
+      var c = cands[i];
+      var out = LF.qr.decodeImageData(c.getContext('2d').getImageData(0, 0, c.width, c.height), jsQR);
+      if(out.length) return out;
+    }
+    return [];
+  }
+  function scanDecodeQr(cv){
+    return Promise.race([
+      scanDecodeQrRaw(cv).catch(function(){ return []; }),
+      new Promise(function(resolve){ setTimeout(function(){ resolve([]); }, 2000); })
+    ]);
+  }
+  function scanMergeQr(lists){   // 表裏の和・重複除去・最大10件・各2000文字まで
+    var out = [];
+    lists.forEach(function(l){ (l || []).forEach(function(s){
+      if(typeof s === 'string' && s && s.length <= 2000 && out.indexOf(s) < 0 && out.length < 10){ out.push(s); }
+    }); });
+    return out;
+  }
   function scanThumbB64(cv){
     var portrait = cv.height > cv.width;   // 縦長は PORTRAIT_ROTATE_DEG と同じ向きに回して横型サムネにする（本画像は回さない）
     var k = Math.min(1, SCAN_THUMB_W / (portrait ? cv.height : cv.width));
@@ -3744,7 +3820,7 @@
   function scanAcceptCanvas(cv){
     var s = scanSession; if(!s) return;
     var url = cv.toDataURL('image/jpeg', SCAN_JPEG_Q);
-    var shot = { full:url.split(',')[1], url:url };
+    var shot = { full:url.split(',')[1], url:url, qrP:scanDecodeQr(cv) };   // QR読取は裏で進め、確定時に待つ
     if(s.side === 'front'){ shot.thumb = scanThumbB64(cv); s.front = shot; } else { s.back = shot; }
     if(s.mode === 'double' && !s.back){ s.side = 'back'; scanRenderUi(); return; }
     scanShowPreview();
@@ -3766,8 +3842,10 @@
   }
   async function scanConfirmShot(){
     var s = scanSession; if(!s || !s.front) return;
+    var qr = [];
+    try { qr = scanMergeQr(await Promise.all([s.front.qrP, s.back ? s.back.qrP : null])); } catch(e){}
     var item = {
-      clientId: scanUuid(), front:s.front.full, back:(s.back ? s.back.full : ''), thumb:s.front.thumb,
+      clientId: scanUuid(), front:s.front.full, back:(s.back ? s.back.full : ''), thumb:s.front.thumb, qr:qr,
       exchangeDate:s.date, eventName:s.event, state:'waiting', attempts:0, nextTry:0, createdAt:Date.now(), lastError:''
     };
     SQ.items.push(item);
@@ -3778,13 +3856,14 @@
       s.front = null; s.back = null; s.side = 'front';
       EL('scanPreview').hidden = true;
       scanRenderUi();
-      toast(s.count+'枚目を追加しました');
+      toast(s.count+'枚目を追加しました'+(qr.length ? '（QRを読み取りました：'+qr.length+'件）' : ''));
       var cEl = EL('scanCount'); cEl.classList.remove('pulse'); void cEl.offsetWidth; cEl.classList.add('pulse'); // 枚数カウンタを一瞬強調
       sqKick();
     } else {
       // 1枚だけ撮る場合: 読み取りが終わったら該当下書きの確認画面を自動で開く
       if(navigator.onLine !== false && !SQ.busy){ SQ.openId = item.clientId; SQ.busy = true; showBusy('名刺を読み取っています…'); }
       location.replace('#home');
+      if(qr.length){ toast('QRを読み取りました（'+qr.length+'件）'); }
       sqKick();
     }
   }
@@ -3840,7 +3919,7 @@
     var r = null, netErr = false;
     try {
       r = await api('scanCard', { clientId:item.clientId, front:item.front, back:item.back, thumb:item.thumb,
-        exchangeDate:item.exchangeDate, eventName:item.eventName }, { silent:true, timeoutMs:120000 });
+        exchangeDate:item.exchangeDate, eventName:item.eventName, qr:(item.qr || []) }, { silent:true, timeoutMs:120000 });
     } catch(e){ netErr = true; }
     var d = r && r.ok && r.data && r.data.draft;
     if(r && r.error === 'auth'){

@@ -218,7 +218,7 @@ check('S2 ingestKey 不一致＋正しいID/パスで addCard は auth', isAuth(
 check('S2 ingestKey 不一致＋正しいID/パスで login は可', !!raw({ action: 'login', ingestKey: 'WRONG', user: 'u', pass: 'p', deviceLabel: 'x' }).data.token, '');
 check('S2 ingestKey が文字列でない(配列/数値)は不一致扱い', isAuth(raw({ action: 'addCard', ingestKey: ['KEY-123'] })) && isAuth(raw({ action: 'addCard', ingestKey: 0 })), '');
 check('S2 ingest 移行期間の併送(ingestKey一致＋ID/パス)で addCard 可', raw({ action: 'addCard', ingestKey: 'KEY-123', user: 'u', pass: 'p', card: { company: '併送商事', name: '併送 三郎' } }).ok === true, '');
-check('S2 INGEST_ACTIONS の内容', g.INGEST_ACTIONS.slice().sort().join() === ['addCard', 'attachImages', 'cardsWithoutImage', 'cardsWithoutThumb', 'ping', 'setThumb'].sort().join(), g.INGEST_ACTIONS.join());
+check('S2 INGEST_ACTIONS の内容', g.INGEST_ACTIONS.slice().sort().join() === ['addCard', 'attachImages', 'cardsWithoutImage', 'cardsWithoutThumb', 'cardsForQrBackfill', 'fillContactLinks', 'ping', 'setThumb'].sort().join(), g.INGEST_ACTIONS.join());
 
 // ロック
 resetAuthState();

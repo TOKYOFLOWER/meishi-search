@@ -20,7 +20,7 @@
   };
   var CARD_KEYS = ['company', 'dept', 'title', 'roleLevel', 'name', 'industry', 'email', 'postal', 'pref', 'city', 'address',
     'telCompany', 'mobile', 'fax', 'url', 'exchanged', 'importedAt', 'batchId', 'biko'];
-  var SNS_KEYS = ['facebookUrl', 'instagramUrl', 'linkedinUrl', 'xUrl', 'youtubeUrl', 'otherSnsUrl', 'snsCheckedAt'];
+  var SNS_KEYS = ['facebookUrl', 'instagramUrl', 'linkedinUrl', 'xUrl', 'youtubeUrl', 'otherSnsUrl', 'lineUrl', 'snsCheckedAt'];
   var RESULT_LIMIT = 200;
 
   function str(v) { return v == null ? '' : String(v); }
@@ -501,6 +501,194 @@
     }
     return { ids: [], error: 'unknown_action' };
   }
+
+  /* ===== QR・URL の振り分け（Python ingest/qr_links.py と同一仕様。tests/qr_links_cases.json で検証） ===== */
+  var QR_DOMAINS = [
+    ['line', ['line.me', 'lin.ee']],
+    ['instagram', ['instagram.com']],
+    ['x', ['x.com', 'twitter.com']],
+    ['facebook', ['facebook.com', 'fb.com', 'fb.me']],
+    ['other', ['youtube.com', 'youtu.be', 'tiktok.com', 'linkedin.com', 'threads.net', 'threads.com', 'pinterest.com', 'note.com', 'ameblo.jp', 'lit.link', 'linktr.ee']]
+  ];
+  var QR_SLOT_LABEL = { line: 'LINE', instagram: 'Instagram', x: 'X', facebook: 'Facebook', hp: 'HP', other: 'その他URL', email: 'メール', tel: '電話', mobile: '電話' };
+  var QR_SLOT_ORDER = ['line', 'instagram', 'x', 'facebook', 'hp', 'other', 'email', 'tel', 'mobile'];
+  var QR_CARD_KEY = { line: 'line', instagram: 'instagram', x: 'x', facebook: 'facebook', hp: 'url', other: 'otherUrls', email: 'email', tel: 'tel', mobile: 'mobile' };
+
+  function qrStr(v) { return v == null ? '' : String(v); }
+  function qrNormalizeUrl(s) {
+    s = qrStr(s).trim();
+    if (/^https?:\/\/[^\s\/?#]/i.test(s)) return s;
+    if (/^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(s)) return 'https://' + s;
+    return '';
+  }
+  function qrHost(url) {
+    var h = url.replace(/^https?:\/\//i, '').split(/[\/?#]/)[0];
+    h = h.replace(/^.*@/, '').replace(/:\d*$/, '').toLowerCase();
+    return h.replace(/^www\./, '');
+  }
+  function qrClassifyUrl(url) {
+    var u = qrNormalizeUrl(url);
+    if (!u) return '';
+    var host = qrHost(u);
+    for (var i = 0; i < QR_DOMAINS.length; i++) {
+      var ds = QR_DOMAINS[i][1];
+      for (var j = 0; j < ds.length; j++) {
+        var d = ds[j];
+        if (host === d || host.length > d.length && host.slice(host.length - d.length - 1) === '.' + d) return QR_DOMAINS[i][0];
+      }
+    }
+    return 'web';
+  }
+  function qrUnescape(v) { return v.replace(/\\(.)/g, '$1'); }
+  function qrSplitUnescaped(s, sep) {
+    var out = [], cur = '';
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charAt(i);
+      if (c === '\\' && i + 1 < s.length) { cur += c + s.charAt(i + 1); i++; }
+      else if (c === sep) { out.push(cur); cur = ''; }
+      else cur += c;
+    }
+    out.push(cur);
+    return out;
+  }
+  function qrParsePayload(text) {
+    var res = { urls: [], emails: [], tels: [] };
+    var seenU = {}, seenE = {}, seenT = {};
+    function addUrl(v) {
+      var u = qrNormalizeUrl(qrStr(v).trim());
+      if (u && !seenU[u]) { seenU[u] = 1; res.urls.push(u); }
+    }
+    function addEmail(v) {
+      v = qrStr(v).trim();
+      if (v && !seenE[v.toLowerCase()]) { seenE[v.toLowerCase()] = 1; res.emails.push(v); }
+    }
+    function addTel(v) {
+      v = qrStr(v).trim().replace(/^tel:/i, '');
+      var d = v.replace(/\D/g, '');
+      if (d && !seenT[d]) { seenT[d] = 1; res.tels.push(v); }
+    }
+    var t = qrStr(text).trim();
+    if (!t) return res;
+    var m;
+    if (/^MECARD:/i.test(t)) {
+      var parts = qrSplitUnescaped(t.slice(7), ';');
+      for (var i = 0; i < parts.length; i++) {
+        var p = parts[i], k = p.indexOf(':');
+        if (k < 0) continue;
+        var key = p.slice(0, k).trim().toUpperCase(), val = qrUnescape(p.slice(k + 1));
+        if (key === 'TEL') addTel(val); else if (key === 'EMAIL') addEmail(val); else if (key === 'URL') addUrl(val);
+      }
+    } else if (/^BEGIN:VCARD/i.test(t)) {
+      var lines = t.replace(/\r?\n[ \t]/g, '').split(/\r\n|\n|\r/);
+      for (var n = 0; n < lines.length; n++) {
+        m = /^(?:[A-Za-z0-9-]+\.)?([A-Za-z0-9-]+)(?:;[^:]*)?:(.*)$/.exec(lines[n]);
+        if (!m) continue;
+        var nm = m[1].toUpperCase(), vv = m[2].replace(/\\([,;:\\])/g, '$1');
+        if (nm === 'TEL') addTel(vv); else if (nm === 'EMAIL') addEmail(vv); else if (nm === 'URL') addUrl(vv);
+      }
+    } else if (/^mailto:/i.test(t)) {
+      var addr = t.slice(7).split('?')[0];
+      try { addr = decodeURIComponent(addr); } catch (e) { /* そのまま */ }
+      addEmail(addr);
+    } else if (/^tel:/i.test(t)) {
+      addTel(t.slice(4));
+    } else {
+      addUrl(t);
+    }
+    return res;
+  }
+  function qrUrlKey(u) { return qrStr(u).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, ''); }
+  function qrDigits(s) { return qrStr(s).replace(/\D/g, ''); }
+  function qrLines(s) { return qrStr(s).split(/\r?\n/).map(function (x) { return x.trim(); }).filter(function (x) { return x; }); }
+  // 候補文字列を memo 末尾へ追記（memo に同じ行があれば追加しない）。{ memo, added }
+  function qrAppendCandidates(memo, cands) {
+    var have = {}, added = [];
+    qrLines(memo).forEach(function (l) { have[l] = 1; });
+    cands.forEach(function (c) { if (!have[c]) { have[c] = 1; added.push(c); } });
+    if (!added.length) return { memo: memo, added: [] };
+    return { memo: memo + (memo ? '\n' : '') + added.join('\n'), added: added };
+  }
+  function qrMergeContactLinks(existing, found, label) {
+    label = label == null ? '[QR候補]' : label;
+    var ex = {};
+    QR_SLOT_ORDER.concat(['memo']).forEach(function (k) { ex[k] = qrStr(existing && existing[k]); });
+    found = found || {};
+    var updates = {}, cands = [], otherList = [];
+    var exOther = qrLines(ex.other), exOtherKeys = {};
+    exOther.forEach(function (l) { exOtherKeys[qrUrlKey(l)] = 1; });
+    function cand(slot, v) { cands.push(label + ' ' + QR_SLOT_LABEL[slot] + ': ' + v); }
+    function putSingle(slot, v, same) {
+      var cur = updates[slot] || ex[slot];
+      if (!cur) updates[slot] = v;
+      else if (!same(cur, v)) cand(slot, v);
+    }
+    function putOther(u) {
+      if (exOther.length) { if (!exOtherKeys[qrUrlKey(u)]) cand('other', u); return; }
+      for (var i = 0; i < otherList.length; i++) if (qrUrlKey(otherList[i]) === qrUrlKey(u)) return;
+      otherList.push(u);
+    }
+    var urlSame = function (a, b) { return qrUrlKey(a) === qrUrlKey(b); };
+    (found.urls || []).forEach(function (u) {
+      var kind = qrClassifyUrl(u);
+      if (kind === 'line' || kind === 'instagram' || kind === 'x' || kind === 'facebook') putSingle(kind, u, urlSame);
+      else if (kind === 'web') {
+        var cur = updates.hp || ex.hp;
+        if (!cur) updates.hp = u; else if (!urlSame(cur, u)) putOther(u);
+      } else if (kind === 'other') putOther(u);
+    });
+    (found.emails || []).forEach(function (e) {
+      e = qrStr(e).trim();
+      if (e) putSingle('email', e, function (a, b) { return a.trim().toLowerCase() === b.trim().toLowerCase(); });
+    });
+    (found.tels || []).forEach(function (t) {
+      t = qrStr(t).trim();
+      var d = qrDigits(t);
+      if (!d) return;
+      if (d === qrDigits(ex.tel) || d === qrDigits(ex.mobile) || d === qrDigits(updates.tel) || d === qrDigits(updates.mobile)) return;
+      putSingle(/^0[789]0/.test(d) ? 'mobile' : 'tel', t, function (a, b) { return qrDigits(a) === qrDigits(b); });
+    });
+    if (otherList.length) updates.other = otherList.join('\n');
+    var ap = qrAppendCandidates(ex.memo, cands);
+    return { updates: updates, candidates: ap.added, memo: ap.memo, changed: Object.keys(updates).length > 0 || ap.added.length > 0 };
+  }
+  function qrMergeQrIntoCard(card, payloads) {
+    var out = {};
+    Object.keys(card || {}).forEach(function (k) { out[k] = card[k]; });
+    if (!payloads || !payloads.length) return out;
+    var found = { urls: [], emails: [], tels: [] };
+    payloads.forEach(function (p) {
+      var r = qrParsePayload(p);
+      found.urls = found.urls.concat(r.urls); found.emails = found.emails.concat(r.emails); found.tels = found.tels.concat(r.tels);
+    });
+    var qr = qrMergeContactLinks({}, found);
+    var cands = qr.candidates.slice();
+    QR_SLOT_ORDER.forEach(function (slot) {
+      if (qr.updates[slot] === undefined) return;
+      var nv = qr.updates[slot], key = QR_CARD_KEY[slot], cur = qrStr(card[key]).trim();
+      if (slot === 'other') {
+        var list = qrLines(cur), seen = {};
+        list.forEach(function (l) { seen[qrUrlKey(l)] = 1; });
+        qrLines(nv).forEach(function (l) { if (!seen[qrUrlKey(l)]) { seen[qrUrlKey(l)] = 1; list.push(l); } });
+        out[key] = list.join('\n');
+        return;
+      }
+      var same = slot === 'email' ? cur.toLowerCase() === nv.toLowerCase()
+        : (slot === 'tel' || slot === 'mobile') ? qrDigits(cur) === qrDigits(nv) : qrUrlKey(cur) === qrUrlKey(nv);
+      if (!cur) out[key] = nv;
+      else if (!same) { out[key] = nv; cands.push('[AI候補] ' + QR_SLOT_LABEL[slot] + ': ' + cur); }
+    });
+    var ap = qrAppendCandidates(qrStr(card.memo), cands);
+    if (ap.added.length) out.memo = ap.memo;
+    return out;
+  }
+  // 画面側で取り込んだ画像(ImageData)から jsQR でQRを読む。jsQR は1枚につき1コードなので結果は 0〜1 件の配列
+  function qrDecodeImageData(imageData, jsQRFn) {
+    try {
+      var r = jsQRFn(imageData.data, imageData.width, imageData.height, { inversionAttempts: 'attemptBoth' });
+      return r && r.data ? [String(r.data)] : [];
+    } catch (e) { return []; }
+  }
+  LF.qr = { normalizeUrl: qrNormalizeUrl, classifyUrl: qrClassifyUrl, parseQrPayload: qrParsePayload, mergeContactLinks: qrMergeContactLinks, mergeQrIntoCard: qrMergeQrIntoCard, decodeImageData: qrDecodeImageData };
 
   LF.normalize = normalize; LF.queryWords = queryWords; LF.isoDate = isoDate; LF.addDaysIso = addDaysIso;
   LF.formatContactLabel = formatContactLabel; LF.normalizeNickname = normalizeNickname; LF.normalizeTags = normalizeTags;

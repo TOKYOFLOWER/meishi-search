@@ -64,7 +64,7 @@ function createGasEnv(data, opts) {
   var SpreadsheetApp = { openById: function () { return ss; }, flush: function () {} };
   var src = fs.readFileSync(path.join(__dirname, '..', 'src', 'Code.js'), 'utf8');
   var api = new Function('SpreadsheetApp', 'Utilities', 'Logger', 'LockService', 'PropertiesService', 'CacheService', 'DriveApp', 'UrlFetchApp', 'ContentService', 'ScriptApp',
-    src + '\nreturn { computeStats_, getNewCards_, getFilters, getTags_, getEventNames_, getPerson_, searchCards, searchText_, sync_, savePersonToSheet_, bulkContactPreview_, resolveBulkTargets_, snsSearchLinks_ };');
+    src + '\nreturn { computeStats_, getNewCards_, getFilters, getTags_, getEventNames_, getPerson_, searchCards, searchText_, sync_, savePersonToSheet_, bulkContactPreview_, resolveBulkTargets_, snsSearchLinks_, qrNormalizeUrl_, qrClassifyUrl_, qrParsePayload_, qrMergeContactLinks_, qrMergeQrIntoCard_ };');
   var g = api(SpreadsheetApp, Utilities, Logger, LockService, PropertiesService, CacheService, {}, {}, {}, {});
   return { g: g, sheets: sheets, props: props };
 }

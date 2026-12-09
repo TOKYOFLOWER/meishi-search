@@ -100,12 +100,12 @@ check('認証なしは拒否', JSON.parse(g.doPost({ postData: { contents: JSON.
 // 1) setupScanFeature
 const s = g.setupScanFeature();
 check('バックアップ名 meishi_backup_yyyyMMdd_HHmm・元と同じフォルダ', /^meishi_backup_\d{8}_\d{4}$/.test(copies[0] && copies[0].name) && copies[0].folder.n === 'parent', JSON.stringify(copies));
-check('drafts シート作成(12列)', sheets.drafts && sheets.drafts.data[0].length === 12 && sheets.drafts.data[0][0] === 'draftId', '');
+check('drafts シート作成(13列)', sheets.drafts && sheets.drafts.data[0].length === 13 && sheets.drafts.data[0][0] === 'draftId', '');
 const hdr = sheets['名刺DB'].data[0].slice();
 check('画像列(表裏)を末尾に追加・既存22列は不変', hdr.slice(0, 22).join() === HEADER.join() && ['imageFrontId', 'imageFrontThumbId', 'imageBackId', 'imageBackThumbId', 'thumbFileId'].every((c) => hdr.indexOf(c) >= 22), hdr.join());
 check('UrlFetchApp を1回呼ぶ', fetchCalls.length === 1 && fetchCalls[0].url.indexOf('api.anthropic.com') > 0, '');
 g.setupScanFeature();
-check('setup 2回目も drafts/列は重複しない', sheets.drafts.data[0].length === 12 && sheets['名刺DB'].data[0].length === hdr.length, '');
+check('setup 2回目も drafts/列は重複しない', sheets.drafts.data[0].length === 13 && sheets['名刺DB'].data[0].length === hdr.length, '');
 
 // 2) scanCard 実APIパス（UrlFetchApp スタブ）。表裏2枚
 const extracted = { company: '新規商事', name: '山田 花子', kana: 'やまだ はなこ', department: '', title: '代表', email: 'hanako@new.example', tel: '03-1111-2222', mobile: '', fax: '', postal: '', address: '東京都港区1-1', url: '', memo: '', confidence: 0.93, notes: '' };

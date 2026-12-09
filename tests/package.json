@@ -3,6 +3,8 @@
   "private": true,
   "description": "meishi-search のテスト用（E2E は インストール済みの Chrome を playwright-core で操作する。ブラウザのダウンロードはしない）",
   "devDependencies": {
-    "playwright-core": "^1.48.0"
+    "jsqr": "^1.4.0",
+    "playwright-core": "^1.48.0",
+    "qrcode": "^1.5.4"
   }
 }

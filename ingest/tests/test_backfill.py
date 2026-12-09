@@ -125,10 +125,9 @@ class RunBackfillTest(unittest.TestCase):
             ok = ingest.run_backfill(self.cfg, dry_run=True)
 
         self.assertTrue(ok)
-        # cardsWithoutImage の1回だけ呼ばれ、attachImagesは呼ばれない
-        self.assertEqual(mock_post.call_count, 1)
-        sent_body = json.loads(mock_post.call_args.kwargs["data"])
-        self.assertEqual(sent_body["action"], "cardsWithoutImage")
+        # 取得系(cardsWithoutImage / cardsWithoutThumb)だけが呼ばれ、attachImages / setThumb は呼ばれない
+        actions = [json.loads(c.kwargs["data"])["action"] for c in mock_post.call_args_list]
+        self.assertEqual(actions, ["cardsWithoutImage", "cardsWithoutThumb"])
 
     def test_real_run_calls_attach_images_only_for_found(self) -> None:
         attach_response = FakeResponse({
@@ -143,6 +142,8 @@ class RunBackfillTest(unittest.TestCase):
             call_log.append(body["action"])
             if body["action"] == "cardsWithoutImage":
                 return self._cards_without_image_response()
+            if body["action"] == "cardsWithoutThumb":
+                return FakeResponse({"ok": True, "data": {"items": []}})  # サムネ側は対象なし
             if body["action"] == "attachImages":
                 return attach_response
             raise AssertionError(f"unexpected action: {body['action']}")
@@ -154,7 +155,7 @@ class RunBackfillTest(unittest.TestCase):
         self.assertEqual(call_log.count("cardsWithoutImage"), 1)
         # 見つかった1件分だけattachImagesが呼ばれる(見つからない分は呼ばれない)
         self.assertEqual(call_log.count("attachImages"), 1)
-        self.assertEqual(mock_post.call_count, 2)
+        self.assertEqual(mock_post.call_count, 3)  # cardsWithoutImage + attachImages + cardsWithoutThumb
 
     def test_missing_file_is_skipped_without_network_call_for_it(self) -> None:
         # 全件見つからない場合、attachImagesは一度も呼ばれない

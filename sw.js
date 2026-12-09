@@ -1,9 +1,9 @@
-/* Service Worker: アプリ本体（./ index.html lf-core.js）だけをキャッシュして、オフラインでも起動できるようにする。
+/* Service Worker: アプリ本体（./ index.html lf-core.js vendor/jsQR.js）だけをキャッシュして、オフラインでも起動できるようにする。
  * キャッシュがあれば即それを返し、裏で取り直してキャッシュを更新（更新は次回起動時に反映）。
  * それ以外のリクエスト（GAS への POST を含む）には一切関与しない。個人データはキャッシュに入れない。 */
 'use strict';
-var CACHE = 'meishi-shell-v1';
-var SHELL = ['./', 'index.html', 'lf-core.js'];
+var CACHE = 'meishi-shell-v2';
+var SHELL = ['./', 'index.html', 'lf-core.js', 'vendor/jsQR.js'];
 
 self.addEventListener('install', function (e) {
   e.waitUntil(
@@ -36,6 +36,7 @@ function shellKey(req) {
   if (p === base) return './';
   if (p === base + 'index.html') return 'index.html';
   if (p === base + 'lf-core.js') return 'lf-core.js';
+  if (p === base + 'vendor/jsQR.js') return 'vendor/jsQR.js';
   return null;
 }
 

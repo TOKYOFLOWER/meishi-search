@@ -4,3 +4,4 @@ requests
 Pillow
 pymupdf
 json-repair
+opencv-python-headless
