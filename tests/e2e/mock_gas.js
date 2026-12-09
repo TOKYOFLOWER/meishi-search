@@ -48,7 +48,7 @@ function toSync(rec) {
   Object.keys(rec.sns).forEach(function (k) { if (rec.sns[k]) sns[k] = rec.sns[k]; });
   if (Object.keys(sns).length) o.sns = sns;
   if (rec.histories.length) o.histories = rec.histories.map(function (h) {
-    var x = {}; ['contactDate', 'eventName', 'contactType', 'memo', 'followDate', 'createdAt'].forEach(function (k) { if (h[k]) x[k] = h[k]; });
+    var x = {}; ['id', 'contactDate', 'eventName', 'contactType', 'memo', 'followDate', 'createdAt'].forEach(function (k) { if (h[k]) x[k] = h[k]; });
     if (h.followUp) x.followUp = true; return x;
   });
   return o;
@@ -56,9 +56,9 @@ function toSync(rec) {
 
 function createMock(n) {
   var st = { rev: 0, fullRev: 0, recs: {}, deleted: {}, trashAt: {}, failWrites: false, alwaysFail: false, failNext: 0, reject: null, applied: [], revoked: false, log: [], token: 'e2e-token' };
-  fx.genRecords(n || 4000).forEach(function (srv) { st.recs[srv.id] = LF.expandRec(srv); });
+  fx.genRecords(n || 4000).forEach(function (srv) { var r = LF.expandRec(srv); r.histories.forEach(function (h, i) { h.id = 'h' + srv.id + '_' + i; }); st.recs[srv.id] = r; }); // 移行済み（履歴 id あり）の状態
   var now = function () { var d = new Date(), p = function (x) { return (x < 10 ? '0' : '') + x; }; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()); };
-  var WRITE = ['savePerson', 'updateNickname', 'markOrganized', 'addContact', 'snsSave', 'snsRemove', 'snsMarkChecked', 'bulkContactApply', 'deleteCards', 'restoreCards'];
+  var WRITE = ['savePerson', 'updateNickname', 'markOrganized', 'addContact', 'snsSave', 'snsRemove', 'snsMarkChecked', 'bulkContactApply', 'deleteCards', 'restoreCards', 'updateHistory', 'updateExchange'];
   var opDone = {};
   function handle(body) {
     st.log.push({ action: body.action, body: body });

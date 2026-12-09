@@ -35,7 +35,7 @@ async function launch() {
   throw new Error('Chrome / Edge を起動できません: ' + errs.join(' | '));
 }
 // state: { offline, abortWrites(書き込み系だけ通信失敗), delay(ms), served }
-var WRITES = ['savePerson', 'updateNickname', 'markOrganized', 'addContact', 'snsSave', 'snsRemove', 'snsMarkChecked', 'bulkContactApply', 'deleteCards', 'restoreCards'];
+var WRITES = ['savePerson', 'updateNickname', 'markOrganized', 'addContact', 'snsSave', 'snsRemove', 'snsMarkChecked', 'bulkContactApply', 'deleteCards', 'restoreCards', 'updateHistory', 'updateExchange'];
 async function routeGas(context, mock, state) {
   await context.route(/script\.google\.com\/macros\//, async function (route) {
     var body = JSON.parse(route.request().postData() || '{}');
