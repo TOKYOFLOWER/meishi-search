@@ -51,5 +51,12 @@
   - mergeContactLinks: 空欄だけ埋める。同一値（URLは www・末尾/・大小無視、メールは小文字、電話は数字のみ）は無視。異なる値は `[QR候補] 種別: 値` をメモ末尾へ（同じ行が既にあれば追記しない）。
   - mergeQrIntoCard: 新規取込用で QR 優先。AI の旧値は `[AI候補] 種別: 旧値` に退避。
 
-## 3. 今後の STEP
-- STEP3〜5（GAS 取込への組込み・フロント・バックフィル等）は追って依頼。
+## 3. フロント（STEP5）の判断
+- IndexedDB「meishi2」のスキーマ（LF_DB_VERSION 1 / LF_SCHEMA 1）は上げない。lineUrl が無い旧レコードは lf-core の expandRec が SNS_KEYS（lineUrl 追加済み）を '' で補完するため互換。差分同期で lineUrl を持つレコードが来れば、そのまま保存される。
+- scanQueue（旧DB「meishi」）の項目に qr を追加。qr が無い旧データも送信できる（送信時は item.qr が無ければ空配列を送る）。
+- QR読取は撮影した表・裏の切出し canvas に対し、BarcodeDetector（qr_code 対応時）→ 無ければ vendor/jsQR.js（初回だけ動的に読込。sw.js のシェルにも含め、オフラインでも読める）。2秒でタイムアウトし、失敗は [] 扱い。表裏の和・重複除去・最大10件・各2000文字までを scanCard の qr として送る。
+- 詳細画面のSNS欄は先頭に LINE 行を追加。その他URL（otherSnsUrl）は改行区切りを複数リンクで表示。手動SNS機能（PLATFORM_ORDER / snsSave の platform 一覧）は変更しない。
+- 確認画面（SCAN_FIELDS）は URL を「HP」に改名し、LINE / Instagram / X / Facebook / その他URL を追加（修正可能）。
+
+## 4. 今後の STEP
+- STEP6: clasp push・本番での --qr-backfill --dry-run（メインが実施）。

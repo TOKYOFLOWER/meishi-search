@@ -681,7 +681,14 @@
     if (ap.added.length) out.memo = ap.memo;
     return out;
   }
-  LF.qr = { normalizeUrl: qrNormalizeUrl, classifyUrl: qrClassifyUrl, parseQrPayload: qrParsePayload, mergeContactLinks: qrMergeContactLinks, mergeQrIntoCard: qrMergeQrIntoCard };
+  // 画面側で取り込んだ画像(ImageData)から jsQR でQRを読む。jsQR は1枚につき1コードなので結果は 0〜1 件の配列
+  function qrDecodeImageData(imageData, jsQRFn) {
+    try {
+      var r = jsQRFn(imageData.data, imageData.width, imageData.height, { inversionAttempts: 'attemptBoth' });
+      return r && r.data ? [String(r.data)] : [];
+    } catch (e) { return []; }
+  }
+  LF.qr = { normalizeUrl: qrNormalizeUrl, classifyUrl: qrClassifyUrl, parseQrPayload: qrParsePayload, mergeContactLinks: qrMergeContactLinks, mergeQrIntoCard: qrMergeQrIntoCard, decodeImageData: qrDecodeImageData };
 
   LF.normalize = normalize; LF.queryWords = queryWords; LF.isoDate = isoDate; LF.addDaysIso = addDaysIso;
   LF.formatContactLabel = formatContactLabel; LF.normalizeNickname = normalizeNickname; LF.normalizeTags = normalizeTags;
