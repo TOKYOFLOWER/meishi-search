@@ -12,6 +12,8 @@ Claude (Anthropic API) で情報を抽出したうえで GAS Web App に送信�
     python ingest.py --watch           # 60秒間隔で無限ループ（Ctrl+Cで終了）
     python ingest.py --dry-run         # GASに送らず抽出結果を標準出力に表示
     python ingest.py --file <path>     # 指定した1ファイルのみ処理
+    python ingest.py --qr-backfill [--dry-run]   # 登録済み名刺のQR・SNSを読んで空欄だけ埋める
+    python ingest.py --restore <before.csv> [--dry-run]   # --qr-backfill の変更を元に戻す
 """
 
 from __future__ import annotations
@@ -36,6 +38,10 @@ import anthropic
 import requests
 from dotenv import load_dotenv
 from PIL import Image, ImageOps
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # 同じフォルダの qr_links / qr_reader を読めるように
+import qr_links  # noqa: E402
+import qr_reader  # noqa: E402
 
 try:
     import json_repair  # tool use が使えない場合の保険(壊れたJSONの修復)
@@ -94,6 +100,7 @@ MEDIA_TYPE_BY_EXT = {
 CARD_KEYS = [
     "company", "name", "kana", "department", "title",
     "email", "tel", "mobile", "fax", "postal", "address", "url", "memo",
+    "line", "instagram", "x", "facebook", "otherUrls",
 ]
 
 SYSTEM_PROMPT = """\
@@ -112,12 +119,18 @@ record_card ツールを呼び出して結果を返してください。説明�
 - fax: FAX番号（数字とハイフンのみ）
 - postal: 郵便番号（"123-4567"形式）
 - address: 住所（都道府県から書く）
-- url: ウェブサイトのURL
-- memo: 名刺に書かれたその他の情報（資格、SNSアカウント、キャッチコピー等）を短くまとめる
+- url: ウェブサイト（HP）のURL
+- line: LINEの友だち追加URL（LINE IDだけが印刷されている場合は https://line.me/ti/p/~ID の形に）
+- instagram: InstagramのアカウントURL（アイコン横のIDだけなら https://www.instagram.com/ID の形の完全なURLに）
+- x: X（旧Twitter）のアカウントURL（IDだけなら https://x.com/ID の形の完全なURLに）
+- facebook: FacebookのアカウントURL（IDだけなら https://www.facebook.com/ID の形の完全なURLに）
+- otherUrls: 上記とウェブサイト以外のSNS・URL（YouTube・TikTok等）を改行区切りで
+- memo: 名刺に書かれたその他の情報（資格、キャッチコピー等）を短くまとめる。上記項目に入れたものは memo に重複して書かない
 - confidence: 抽出結果全体の確信度（0〜1の数値）
 - notes: 読み取りに関する補足事項があれば記載する文字列（無ければ空文字）
 
 ルール:
+- 名刺に印刷されたSNSアカウント・URL・アイコン横のIDも読み取り、line / instagram / x / facebook / otherUrls / url に入れること。
 - 日本語面と英語面の両方が写っている場合は、日本語表記の情報を優先すること。
 - 読み取れない項目は空文字列にすること。
 - PDFで複数ページが含まれる場合は、同一名刺の表面・裏面として情報を統合すること。
@@ -488,21 +501,26 @@ def is_retryable_anthropic_error(exc: Exception) -> bool:
     return False
 
 
-def call_claude(client: anthropic.Anthropic, model: str, content_block: dict[str, Any]) -> Any:
+def call_claude(
+    client: anthropic.Anthropic, model: str, content_block: dict[str, Any],
+    system: str = SYSTEM_PROMPT, tool: Optional[dict[str, Any]] = None, user_prompt: str = USER_PROMPT,
+) -> Any:
     """Claudeに1回だけリクエストを送る。tool use(record_card)を強制し、その input(dict)を返す。
 
     tool_use ブロックが無い場合はテキスト(str)を返す(呼び出し側で修復付きパースを試みる)。
     stop_reasonがrefusalの場合はExtractionErrorを送出する。
     """
+    tool = tool or CARD_TOOL
+    tool_name = tool["name"]
     resp = client.messages.create(
         model=model,
         max_tokens=2048,
-        system=SYSTEM_PROMPT,
-        tools=[CARD_TOOL],
-        tool_choice={"type": "tool", "name": CARD_TOOL_NAME},
+        system=system,
+        tools=[tool],
+        tool_choice={"type": "tool", "name": tool_name},
         messages=[{
             "role": "user",
-            "content": [content_block, {"type": "text", "text": USER_PROMPT}],
+            "content": [content_block, {"type": "text", "text": user_prompt}],
         }],
     )
 
@@ -510,12 +528,12 @@ def call_claude(client: anthropic.Anthropic, model: str, content_block: dict[str
         raise ExtractionError("refusal")
 
     for blk in resp.content:
-        if blk.type == "tool_use" and getattr(blk, "name", CARD_TOOL_NAME) == CARD_TOOL_NAME:
+        if blk.type == "tool_use" and getattr(blk, "name", tool_name) == tool_name:
             return blk.input
     return "".join(blk.text for blk in resp.content if blk.type == "text")
 
 
-def call_claude_with_retry(client: anthropic.Anthropic, model: str, content_block: dict[str, Any]) -> Any:
+def call_claude_with_retry(client: anthropic.Anthropic, model: str, content_block: dict[str, Any], **kwargs: Any) -> Any:
     """Claude呼び出しを最大3回までリトライする(429/5xx/接続エラーのみ)。
 
     SDK自体もmax_retries=2で内部リトライするため、ここでの追加リトライは
@@ -526,7 +544,7 @@ def call_claude_with_retry(client: anthropic.Anthropic, model: str, content_bloc
 
     for attempt in range(len(RETRY_DELAYS_SECONDS)):
         try:
-            return call_claude(client, model, content_block)
+            return call_claude(client, model, content_block, **kwargs)
         except ExtractionError:
             raise  # refusalなどはリトライしない
         except (anthropic.APIStatusError, anthropic.APIConnectionError) as exc:
@@ -828,6 +846,14 @@ def release_lock(lock_path: Path = LOCK_PATH) -> None:
 # 1ファイルの処理
 # --------------------------------------------------------------------------
 
+def read_qr_payloads(path: Path) -> list[str]:
+    """名刺ファイル(表裏/PDFの全ページ)のQRを読む。失敗しても空リスト(取込は止めない)。"""
+    try:
+        return qr_reader.decode_qr_file(path, _load_card_page_images)
+    except Exception:
+        return []
+
+
 def process_file(
     client: anthropic.Anthropic,
     cfg: Config,
@@ -883,6 +909,15 @@ def process_file(
     card["source_file"] = path.name
     card["scanned_at"] = scanned_at
     card["batch_id"] = "scan-" + now.strftime("%Y%m%d")
+
+    # 名刺のQRコードを読み、あれば QR 優先でマージする(失敗しても取込は止めない。ログは件数のみ)
+    payloads = read_qr_payloads(path)
+    logger.info("QR %d件 | %s", len(payloads), path.name)
+    if payloads:
+        try:
+            card = qr_links.merge_qr_into_card(card, payloads)
+        except Exception as exc:
+            logger.info("QRのマージに失敗(取込は継続): %s", type(exc).__name__)
 
     images = build_card_images(path)
     if images is not None:
@@ -1195,6 +1230,286 @@ def run_backfill(cfg: Config, dry_run: bool) -> bool:
 
 
 # --------------------------------------------------------------------------
+# QRバックフィル(登録済み名刺のscan元ファイルからQR・SNSを読み、空欄だけ埋める)
+# 標準出力/ログには件数・ID・成否のみを出し、URL等の内容は ingest/out/ の CSV にだけ書く
+# --------------------------------------------------------------------------
+
+OUT_DIR = SCRIPT_DIR / "out"
+BACKUP_DIR = SCRIPT_DIR / "backup"
+AI_CACHE_PATH = OUT_DIR / "qr_ai_cache.json"
+QR_BATCH_SIZE = 30
+
+SNS_TOOL_NAME = "record_sns"
+SNS_KEYS = ["line", "instagram", "x", "facebook", "url", "otherUrls", "email"]
+SNS_SYSTEM_PROMPT = """\
+あなたは名刺OCRの専門家です。与えられた名刺の画像またはPDFから、名刺に印刷された
+SNSアカウント・URL・アイコン横のIDだけを抽出し、record_sns ツールを呼び出して返してください。説明文は不要です。
+
+- line: LINEの友だち追加URL（LINE IDだけの場合は https://line.me/ti/p/~ID の形に）
+- instagram: InstagramのアカウントURL（IDだけなら https://www.instagram.com/ID の形の完全なURLに）
+- x: X（旧Twitter）のアカウントURL（IDだけなら https://x.com/ID の形の完全なURLに）
+- facebook: FacebookのアカウントURL（IDだけなら https://www.facebook.com/ID の形の完全なURLに）
+- url: ウェブサイト（HP）のURL
+- otherUrls: 上記以外のSNS・URL（YouTube・TikTok等）を改行区切りで
+- email: メールアドレス
+
+ルール:
+- 印刷されていないものを推測で作らないこと。読み取れない項目は空文字列にすること。
+- 氏名・会社名など他の項目は不要。
+"""
+SNS_TOOL = {
+    "name": SNS_TOOL_NAME,
+    "description": "名刺に印刷されたSNS・URL・メールを記録する。読み取れない項目は空文字列にする。",
+    "input_schema": {
+        "type": "object",
+        "properties": {k: {"type": "string"} for k in SNS_KEYS},
+        "required": SNS_KEYS,
+    },
+}
+SNS_USER_PROMPT = "この名刺（画像またはPDF）に印刷されたSNSアカウント・URL・メールだけを抽出してください。"
+
+
+def _load_ai_cache() -> dict[str, Any]:
+    try:
+        data = json.loads(AI_CACHE_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_ai_cache(cache: dict[str, Any]) -> None:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    AI_CACHE_PATH.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+
+
+def extract_sns_ai(client: anthropic.Anthropic, model: str, path: Path, cache: dict[str, Any]) -> dict[str, str]:
+    """SNSだけをClaudeで読む。元ファイルの sha256 をキーに ingest/out/qr_ai_cache.json へキャッシュする。"""
+    key = sha256_of_file(path)
+    if key in cache and isinstance(cache[key], dict):
+        return {k: str(cache[key].get(k) or "") for k in SNS_KEYS}
+    result = call_claude_with_retry(
+        client, model, build_content_block(path),
+        system=SNS_SYSTEM_PROMPT, tool=SNS_TOOL, user_prompt=SNS_USER_PROMPT,
+    )
+    if not isinstance(result, dict):
+        result = {}
+    out = {k: str(result.get(k) or "").strip() for k in SNS_KEYS}
+    cache[key] = out
+    _save_ai_cache(cache)
+    return out
+
+
+def _found_from_sources(payloads: list[str], ai: dict[str, str]) -> dict[str, list[str]]:
+    """QR payload の parse 結果を先、AI の値を後に連結した found {urls, emails, tels} を返す。"""
+    found: dict[str, list[str]] = {"urls": [], "emails": [], "tels": []}
+    for p in payloads:
+        r = qr_links.parse_qr_payload(p)
+        for k in found:
+            found[k].extend(r[k])
+    for k in ("line", "instagram", "x", "facebook", "url"):
+        u = qr_links.normalize_url(ai.get(k, ""))
+        if u:
+            found["urls"].append(u)
+    for line in str(ai.get("otherUrls", "")).splitlines():
+        u = qr_links.normalize_url(line)
+        if u:
+            found["urls"].append(u)
+    if ai.get("email", "").strip():
+        found["emails"].append(ai["email"].strip())
+    return found
+
+
+def _count_found(found: dict[str, list[str]]) -> int:
+    return sum(len(v) for v in found.values())
+
+
+def _backfill_rows(contact_id: str, source_file: str, qr_count: int, ai_count: int, item: dict[str, Any]) -> list[list[str]]:
+    status = str(item.get("status", ""))
+    base = [contact_id, source_file, str(qr_count), str(ai_count), status]
+    rows: list[list[str]] = []
+    updates = item.get("updates") or {}
+    before = item.get("before") or {}
+    for slot, val in updates.items():
+        if slot == "memo":
+            continue
+        rows.append(base + [slot, str(before.get(slot, "")), str(val), ""])
+    cands = item.get("candidates") or []
+    if cands:
+        rows.append(base + ["memo", str(item.get("memoBefore", "")), str(item.get("memoAfter", "")), "\n".join(cands)])
+    if not rows:
+        rows.append(base + ["", "", "", ""])
+    return rows
+
+
+def run_qr_backfill(client: anthropic.Anthropic, cfg: Config, dry_run: bool) -> bool:
+    """登録済み名刺の元ファイルからQR・SNSを読み、GASの fillContactLinks で空欄だけ埋める。戻り値: 失敗0件ならTrue。"""
+    import csv
+
+    logger = logging.getLogger("ingest")
+    now = datetime.now()
+    stamp = now.strftime("%Y%m%d%H%M")
+    try:
+        result = post_gas(cfg, "cardsForQrBackfill", {})
+    except GasError as exc:
+        logger.error("QRバックフィル対象の取得に失敗しました: %s", exc)
+        return False
+    items = result.get("data", {}).get("items", [])
+
+    no_local = 0
+    ai_fail = 0
+    qr_cards = 0
+    ai_cards = 0
+    cache = _load_ai_cache()
+    work: list[dict[str, Any]] = []  # {contactId, sourceFile, qr, ai, found}
+    empty_ids: list[dict[str, Any]] = []
+    for item in items:
+        contact_id = str(item.get("contactId", ""))
+        source_file = str(item.get("sourceFile", ""))
+        path = _find_source_file(cfg.watch_dir, source_file)
+        if path is None:
+            no_local += 1
+            continue
+        payloads = read_qr_payloads(path)
+        ai: dict[str, str] = {k: "" for k in SNS_KEYS}
+        try:
+            ai = extract_sns_ai(client, cfg.model, path, cache)
+        except Exception as exc:  # AI失敗でもQR分は続ける
+            ai_fail += 1
+            logger.info("error | %s | SNS読取に失敗: %s", contact_id, type(exc).__name__)
+        found = _found_from_sources(payloads, ai)
+        qr_n = sum(_count_found(qr_links.parse_qr_payload(p)) for p in payloads)
+        ai_n = _count_found(_found_from_sources([], ai))
+        if payloads:
+            qr_cards += 1
+        if ai_n:
+            ai_cards += 1
+        rec = {"contactId": contact_id, "sourceFile": source_file, "qr": qr_n, "ai": ai_n, "found": found}
+        (work if _count_found(found) else empty_ids).append(rec)
+
+    out_rows: list[list[str]] = []
+    for r in empty_ids:
+        out_rows.append([r["contactId"], r["sourceFile"], str(r["qr"]), str(r["ai"]), "no_found", "", "", "", ""])
+
+    unchanged = len(empty_ids)
+    fill_cards = fill_cells = cand_cards = cand_lines = 0
+    upd_cards = upd_cells = 0
+    fail = ai_fail
+    before_path = BACKUP_DIR / f"qr_backfill_before_{stamp}.csv"
+    before_fh = None
+    before_writer = None
+    first_write = True
+    try:
+        for i in range(0, len(work), QR_BATCH_SIZE):
+            batch = work[i:i + QR_BATCH_SIZE]
+            payload_items = [{"id": r["contactId"], "found": r["found"]} for r in batch]
+            try:
+                pre = post_gas(cfg, "fillContactLinks", {"mode": "fill", "dryRun": True, "items": payload_items})
+            except GasError as exc:
+                logger.info("error | fillContactLinks(dryRun)失敗: %s", exc)
+                fail += len(batch)
+                continue
+            pd = pre.get("data", {})
+            c = pd.get("counts", {})
+            fill_cards += int(c.get("fillCards", 0)); fill_cells += int(c.get("fillCells", 0))
+            cand_cards += int(c.get("candidateCards", 0)); cand_lines += int(c.get("candidateLines", 0))
+            unchanged += int(c.get("unchanged", 0))
+            res_items = pd.get("items", [])
+            if not dry_run:
+                writes = [it for it in res_items if it.get("status") in ("fill", "candidate")]
+                if writes:
+                    if before_fh is None:
+                        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+                        before_fh = open(before_path, "a", encoding="utf-8-sig", newline="")
+                        before_writer = csv.writer(before_fh)
+                        before_writer.writerow(["contactId", "slot", "before", "after"])
+                    for it in writes:
+                        for slot, val in (it.get("updates") or {}).items():
+                            before_writer.writerow([it.get("id", ""), slot, (it.get("before") or {}).get(slot, ""), val])
+                    before_fh.flush()
+                    try:
+                        real = post_gas(cfg, "fillContactLinks", {
+                            "mode": "fill", "dryRun": False, "backup": first_write,
+                            "items": [x for x in payload_items if x["id"] in {w.get("id") for w in writes}],
+                        })
+                    except GasError as exc:
+                        logger.info("error | fillContactLinks(本書込)失敗: %s", exc)
+                        fail += len(writes)
+                        continue
+                    if first_write:
+                        first_write = False
+                        names = real.get("data", {}).get("backups") or []
+                        if names:
+                            logger.info("GASがバックアップシートを作成しました: %s", ", ".join(map(str, names)))
+                    rc = real.get("data", {}).get("counts", {})
+                    upd_cards += int(rc.get("fillCards", 0)); upd_cells += int(rc.get("fillCells", 0))
+                    res_items = real.get("data", {}).get("items", res_items)
+            by_id = {str(it.get("id", "")): it for it in res_items}
+            for r in batch:
+                it = by_id.get(r["contactId"], {"status": "unknown"})
+                for row in _backfill_rows(r["contactId"], r["sourceFile"], r["qr"], r["ai"], it):
+                    out_rows.append(row)
+    finally:
+        if before_fh is not None:
+            before_fh.close()
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = OUT_DIR / f"qr_backfill_{'dryrun' if dry_run else 'run'}_{stamp}.csv"
+    with open(out_path, "w", encoding="utf-8-sig", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["contactId", "sourceFile", "qrCount", "aiCount", "status", "slot", "before", "after", "candidate"])
+        w.writerows(out_rows)
+
+    logger.info(
+        "QRバックフィル%s: 対象 %d / ローカル画像なし %d / QR検出 %d / AI検出 %d / 埋める予定 %d枚・%dセル / 候補追記 %d枚・%d行 / 変化なし %d / 失敗 %d",
+        "(dry-run)" if dry_run else "", len(items), no_local, qr_cards, ai_cards,
+        fill_cards, fill_cells, cand_cards, cand_lines, unchanged, fail,
+    )
+    if not dry_run:
+        logger.info("QRバックフィル更新: %d枚・%dセル", upd_cards, upd_cells)
+    logger.info("結果CSV: %s", out_path)
+    return fail == 0
+
+
+def run_qr_restore(cfg: Config, csv_path: Path, dry_run: bool) -> bool:
+    """--qr-backfill 本実行が残した before CSV(contactId, slot, before, after)から元の値に戻す。"""
+    import csv
+
+    logger = logging.getLogger("ingest")
+    try:
+        with open(csv_path, encoding="utf-8-sig", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+    except OSError as exc:
+        logger.error("before CSVを読めません: %s", exc)
+        return False
+    grouped: dict[str, dict[str, dict[str, str]]] = {}
+    for r in rows:
+        cid = str(r.get("contactId", "")).strip()
+        slot = str(r.get("slot", "")).strip()
+        if not cid or not slot:
+            continue
+        g = grouped.setdefault(cid, {"before": {}, "after": {}})
+        g["before"][slot] = r.get("before", "") or ""
+        g["after"][slot] = r.get("after", "") or ""
+    items = [{"id": cid, "before": g["before"], "after": g["after"]} for cid, g in grouped.items()]
+
+    restored = skipped = not_found = 0
+    fail = 0
+    for i in range(0, len(items), QR_BATCH_SIZE):
+        batch = items[i:i + QR_BATCH_SIZE]
+        try:
+            res = post_gas(cfg, "fillContactLinks", {"mode": "restore", "dryRun": dry_run, "items": batch})
+        except GasError as exc:
+            logger.info("error | restore失敗: %s", exc)
+            fail += len(batch)
+            continue
+        c = res.get("data", {}).get("counts", {})
+        restored += int(c.get("restoredCells", 0)); skipped += int(c.get("skippedCells", 0)); not_found += int(c.get("notFound", 0))
+    logger.info("QR復元%s: 対象 %d枚 / 復元 %dセル / スキップ(その後に変更あり) %dセル / 見つからない %d / 失敗 %d",
+                "(dry-run)" if dry_run else "", len(items), restored, skipped, not_found, fail)
+    return fail == 0
+
+
+# --------------------------------------------------------------------------
 # エントリーポイント
 # --------------------------------------------------------------------------
 
@@ -1210,12 +1525,20 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         "--backfill", action="store_true",
         help="画像が未登録の名刺に、scan元ファイル(done/error配下)から表裏画像を紐付ける(GASのattachImages)",
     )
+    parser.add_argument(
+        "--qr-backfill", action="store_true",
+        help="登録済み名刺のscan元ファイルからQR・SNSを読み、空欄だけ埋める(GASのfillContactLinks)。--dry-runで確認のみ",
+    )
+    parser.add_argument(
+        "--restore", type=str, default=None, metavar="CSV",
+        help="--qr-backfill 本実行が ingest/backup に残した before CSV から元の値に戻す(--dry-runで確認のみ)",
+    )
     return parser.parse_args(argv)
 
 
-def check_config(cfg: Config, require_gas: bool) -> Optional[str]:
+def check_config(cfg: Config, require_gas: bool, require_anthropic: bool = True) -> Optional[str]:
     """必須設定が揃っているかを確認し、不足があればエラーメッセージを返す。"""
-    if not os.environ.get("ANTHROPIC_API_KEY"):
+    if require_anthropic and not os.environ.get("ANTHROPIC_API_KEY"):
         return "ANTHROPIC_API_KEYが設定されていません(.envを確認してください)"
     if require_gas:
         if not cfg.gas_url:
@@ -1238,11 +1561,30 @@ def main(argv: Optional[list[str]] = None) -> int:
     logger = setup_logging()
 
     # --backfill はdry-run時もcardsWithoutImage取得でGASに接続するため、常にGAS設定が必要
-    require_gas = args.backfill or not args.dry_run
-    err = check_config(cfg, require_gas=require_gas)
+    require_gas = args.backfill or args.qr_backfill or bool(args.restore) or not args.dry_run
+    err = check_config(cfg, require_gas=require_gas, require_anthropic=not args.restore)
     if err:
         logger.error(err)
         return 1
+
+    if args.restore:
+        if not args.dry_run and not acquire_lock():
+            return 0
+        try:
+            return 0 if run_qr_restore(cfg, Path(args.restore), dry_run=args.dry_run) else 1
+        finally:
+            if not args.dry_run:
+                release_lock()
+
+    if args.qr_backfill:
+        client = anthropic.Anthropic(max_retries=2)
+        if not args.dry_run and not acquire_lock():
+            return 0
+        try:
+            return 0 if run_qr_backfill(client, cfg, dry_run=args.dry_run) else 1
+        finally:
+            if not args.dry_run:
+                release_lock()
 
     if args.backfill:
         if args.dry_run:

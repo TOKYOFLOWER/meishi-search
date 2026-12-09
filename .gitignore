@@ -22,3 +22,5 @@ backup/
 *.png
 *.pdf
 ingest/ingest.lock
+
+ingest/out/

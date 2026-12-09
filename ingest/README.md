@@ -42,6 +42,29 @@ GAS の Web App（`addCard` アクション）経由でスプレッドシート�
   連番（`stem_1.jpg` など）も候補にします。`dup_` が付いたファイル（重複扱いで退避されたもの）は対象外です。
 - 元ファイルが見つからない、または画像生成・送信に失敗した分はログに出してスキップし、次に進みます。
 
+### 名刺のQR・SNSの読取と過去分の後付け（`--qr-backfill` / `--restore`）
+
+新規取込では、名刺に印刷されたSNS（LINE・Instagram・X・Facebook・その他URL）も Claude が読み取り、元ファイルの
+QRコード（表裏・PDFの全ページ）も読んで、**QR の値を優先**して登録します（AI の値と違えば、人物管理のメモに `[AI候補]` で残ります）。
+QR が読めなくても取込は止まりません。ログには「QR n件」とだけ出ます。
+
+登録済みの名刺には、元ファイル（`done\` / `error\`）から後付けできます。**空欄だけ埋め、既に値があって違うものはメモに `[QR候補]` として追記**します。
+スマホ撮影で登録した名刺（`mobile-` 由来）などローカルに元ファイルが無いものは対象外で、件数だけ表示します。
+
+```
+.venv\Scripts\python.exe ingest.py --qr-backfill --dry-run   REM 何も書かずに「埋める予定」を確認（Claudeは呼びます）
+.venv\Scripts\python.exe ingest.py --qr-backfill             REM 実際に書き込む
+.venv\Scripts\python.exe ingest.py --restore ingest\backup\qr_backfill_before_<日時>.csv --dry-run   REM 戻す件数だけ確認
+.venv\Scripts\python.exe ingest.py --restore ingest\backup\qr_backfill_before_<日時>.csv             REM 元の値に戻す
+```
+
+- 標準出力・ログには件数・ID・成否だけを出します。URL・メール等の中身は `ingest\out\qr_backfill_<dryrun|run>_<日時>.csv` にだけ書きます（git 管理外）。
+- AI の読取結果は `ingest\out\qr_ai_cache.json`（元ファイルの sha256 がキー）に保存し、dry-run の後の本実行では再度呼びません。
+- 本実行は、書き込みの前に毎回「変更前の値」を `ingest\backup\qr_backfill_before_<日時>.csv` に追記します。最初の書き込みのときだけ、
+  GAS 側で 名刺DB・人物管理 を `_bak_<日時>` シートに複製します（シート名はログに出ます）。
+- `--restore` は、書き込んだ後に人が変更したセルは戻さずスキップします。本実行・`--restore`（dry-run でないとき）は多重起動防止のロックを取ります。
+- 30件ずつ GAS（`fillContactLinks`）へ送ります。
+
 ## error\ フォルダの扱い
 
 - `.log` を開いて理由を確認します。よくある原因は「会社名も氏名も読めない」「JSON パース失敗」「GAS 認証失敗（.env の APP_USER / APP_PASS）」です。
