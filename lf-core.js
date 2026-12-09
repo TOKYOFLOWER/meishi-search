@@ -20,7 +20,7 @@
   };
   var CARD_KEYS = ['company', 'dept', 'title', 'roleLevel', 'name', 'industry', 'email', 'postal', 'pref', 'city', 'address',
     'telCompany', 'mobile', 'fax', 'url', 'exchanged', 'importedAt', 'batchId', 'biko'];
-  var SNS_KEYS = ['facebookUrl', 'instagramUrl', 'linkedinUrl', 'xUrl', 'youtubeUrl', 'otherSnsUrl', 'snsCheckedAt'];
+  var SNS_KEYS = ['facebookUrl', 'instagramUrl', 'linkedinUrl', 'xUrl', 'youtubeUrl', 'otherSnsUrl', 'lineUrl', 'snsCheckedAt'];
   var RESULT_LIMIT = 200;
 
   function str(v) { return v == null ? '' : String(v); }

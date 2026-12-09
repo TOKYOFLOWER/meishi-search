@@ -16,7 +16,7 @@ var SHEET_NAME = '名刺DB';
 var RESULT_LIMIT = 200;
 var PAGES_URL = 'https://tokyoflower.github.io/meishi-search/'; // 検索画面(GitHub Pages)
 // ID/パス認証のロック（総当たり対策）と、取込専用キー(INGEST_KEY)で許可する action
-var INGEST_ACTIONS = ['addCard', 'attachImages', 'setThumb', 'cardsWithoutImage', 'cardsWithoutThumb', 'ping'];
+var INGEST_ACTIONS = ['addCard', 'attachImages', 'setThumb', 'cardsWithoutImage', 'cardsWithoutThumb', 'fillContactLinks', 'cardsForQrBackfill', 'ping'];
 var PW_FAIL_MAX = 10, PW_LOCK_SEC = 900;
 var PW_FAIL_KEY = 'pwfail', PW_LOCK_KEY = 'pwlock';
 var HEADER = ['id', '会社名', '部署名', '役職', '役職レベル', '氏名', '姓', '名', '業種',
@@ -164,6 +164,10 @@ function route_(body) {
     out = { ok: true, data: cardsWithoutImage_() };
   } else if (body.action === 'cardsWithoutThumb') {
     out = { ok: true, data: cardsWithoutThumb_() };
+  } else if (body.action === 'fillContactLinks') {
+    out = fillContactLinks_(body);
+  } else if (body.action === 'cardsForQrBackfill') {
+    out = { ok: true, data: cardsForQrBackfill_() };
   } else if (body.action === 'stats') {
     out = { ok: true, data: computeStats_() };
   } else if (body.action === 'newCards') {
@@ -1101,6 +1105,8 @@ function addCardToSheet(card) {
         addDupTagToPerson_(pd, pm, newId, dupCands, { n: pd.sheet.getLastRow() + 1 });
       } catch (e) { Logger.log('addCard: 重複候補タグの付与に失敗（登録は継続）: ' + newId + ' ' + e); }
     }
+    try { qrApplyToNewCard_(sh, header, newRowNum, newId, card); }
+    catch (e) { Logger.log('addCard: QR/SNS の振り分けに失敗（登録は継続）: ' + newId + ' ' + e); }
     var imageIds = null;
     if (card.images) {
       try { imageIds = saveCardImages_(newId, card.images); }
@@ -1409,7 +1415,7 @@ function getPerson_(input) {
   };
 
   var crm = defaultCrm_();
-  var sns = { facebookUrl: '', instagramUrl: '', linkedinUrl: '', xUrl: '', youtubeUrl: '', otherSnsUrl: '', snsCheckedAt: '' };
+  var sns = { facebookUrl: '', instagramUrl: '', linkedinUrl: '', xUrl: '', youtubeUrl: '', otherSnsUrl: '', lineUrl: '', snsCheckedAt: '' };
   var personD = null;
   try { personD = readSheet_(PERSON_SHEET); } catch (e) { personD = null; }
   if (personD) {
@@ -2382,7 +2388,7 @@ var SYNC_CARD_FIELDS_ = [['company', '会社名'], ['dept', '部署名'], ['titl
   ['industry', '業種'], ['email', 'メール'], ['postal', '郵便番号'], ['pref', '都道府県'], ['city', '市区町村'], ['address', '住所'],
   ['telCompany', '会社TEL'], ['mobile', '携帯'], ['fax', 'Fax'], ['url', 'URL'], ['batchId', BATCH_COL], ['biko', '備考']];
 var SYNC_CRM_TEXT_ = ['importance', 'relationship', 'needs', 'canIntroduce', 'wantIntroduce', 'nextAction', 'memo', 'nickname'];
-var SYNC_SNS_KEYS_ = ['facebookUrl', 'instagramUrl', 'linkedinUrl', 'xUrl', 'youtubeUrl', 'otherSnsUrl'];
+var SYNC_SNS_KEYS_ = ['facebookUrl', 'instagramUrl', 'linkedinUrl', 'xUrl', 'youtubeUrl', 'otherSnsUrl', 'lineUrl'];
 // 人物管理の1行 → crm（既定値の項目は省略。全部既定なら null）
 function syncCrm_(pr, pc) {
   var S = function (k) { return pc[k] !== undefined && pr[pc[k]] != null ? String(pr[pc[k]]) : ''; };
@@ -3446,14 +3452,15 @@ function deleteRowsDesc_(sh, rows) {
  * ================================================================== */
 var DRAFTS_SHEET = 'drafts';
 var DRAFTS_HEADER = ['draftId', 'clientId', 'status', 'createdAt', 'frontImageId', 'backImageId', 'thumbImageId',
-  'exchangeDate', 'eventName', 'extractedJson', 'errorMessage', 'cardId'];
+  'exchangeDate', 'eventName', 'extractedJson', 'errorMessage', 'cardId', 'qrJson'];
 var DRAFT_PENDING = ['extracted', 'error']; // 確認トレイに出す状態
 var SCAN_MODEL = 'claude-sonnet-4-6';
 var SCAN_API_URL = 'https://api.anthropic.com/v1/messages';
 var SCAN_API_VERSION = '2023-06-01';
 var SCAN_STALE_SEC = 180; // queued のまま放置された下書きは再抽出してよいとみなす秒数
 var DRAFT_LIST_MAX = 100;
-var SCAN_CARD_KEYS = ['company', 'name', 'kana', 'department', 'title', 'email', 'tel', 'mobile', 'fax', 'postal', 'address', 'url', 'memo'];
+var SCAN_CARD_KEYS = ['company', 'name', 'kana', 'department', 'title', 'email', 'tel', 'mobile', 'fax', 'postal', 'address', 'url', 'memo',
+  'line', 'instagram', 'x', 'facebook', 'otherUrls'];
 var SCAN_TOOL_NAME = 'record_card';
 var SCAN_TEST_STUB_ = null; // テスト用: 関数を入れると Claude 呼び出しの代わりに使う
 
@@ -3474,8 +3481,13 @@ var SCAN_SYSTEM_PROMPT = [
   '- fax: FAX番号（数字とハイフンのみ）',
   '- postal: 郵便番号（"123-4567"形式）',
   '- address: 住所（都道府県から書く）',
-  '- url: ウェブサイトのURL',
-  '- memo: 名刺に書かれたその他の情報（資格、SNSアカウント、キャッチコピー等）を短くまとめる',
+  '- url: ウェブサイト（HP）のURL',
+  '- line: LINEの友だち追加URL（LINE IDだけが印刷されている場合は https://line.me/ti/p/~ID の形に）',
+  '- instagram: InstagramのアカウントURL（アイコン横のIDだけなら https://www.instagram.com/ID の形の完全なURLに）',
+  '- x: X（旧Twitter）のアカウントURL（IDだけなら https://x.com/ID の形の完全なURLに）',
+  '- facebook: FacebookのアカウントURL（IDだけなら https://www.facebook.com/ID の形の完全なURLに）',
+  '- otherUrls: 上記とウェブサイト以外のSNS・URL（YouTube・TikTok等）を改行区切りで',
+  '- memo: 名刺に書かれたその他の情報（資格、キャッチコピー等）を短くまとめる。上記項目に入れたものは memo に重複して書かないこと',
   '- confidence: 抽出結果全体の確信度（0〜1の数値）',
   '- notes: 読み取りに関する補足事項があれば記載する文字列（無ければ空文字）',
   '',
@@ -3646,6 +3658,8 @@ function extractDraft_(draftId, frontB64, backB64) {
       frontB64 = driveB64_(cur.frontImageId); backB64 = driveB64_(cur.backImageId);
     }
     var ex = normalizeExtracted_(callClaudeForCard_(frontB64, backB64 || ''));
+    var qrp = draftQrPayloads_(draftId);
+    if (qrp.length) ex = qrMergeQrIntoCard_(ex, qrp); // QR を優先（AI の旧値は memo に [AI候補] で残る）
     updateDraft_(draftId, { status: 'extracted', extractedJson: JSON.stringify(ex), errorMessage: '' });
   } catch (e) {
     Logger.log('extractDraft_: ' + draftId + ' ' + e);
@@ -3665,6 +3679,7 @@ function scanCard_(body) {
   var back = String(body.back || ''), thumb = String(body.thumb || '');
   var exchangeDate = isoDate_(body.exchangeDate) || Utilities.formatDate(new Date(), 'JST', 'yyyy-MM-dd');
   var eventName = String(body.eventName || '').trim().slice(0, 100);
+  var qrPayloads = qrCleanPayloads_(body.qr);
   var draftId, redo = false;
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -3684,7 +3699,9 @@ function scanCard_(body) {
       var bId = back ? saveImageFile_(folder, draftId + '_back.jpg', back) : '';
       var tId = thumb ? saveImageFile_(folder, draftId + '_thumb.jpg', thumb) : '';
       var rec = { draftId: draftId, clientId: clientId, status: 'queued', createdAt: nowStamp_(), frontImageId: fId, backImageId: bId,
-        thumbImageId: tId, exchangeDate: exchangeDate, eventName: eventName, extractedJson: '', errorMessage: '', cardId: '' };
+        thumbImageId: tId, exchangeDate: exchangeDate, eventName: eventName, extractedJson: '', errorMessage: '', cardId: '',
+        qrJson: qrPayloads.length ? JSON.stringify(qrPayloads) : '' };
+      if (d.c['qrJson'] === undefined) { ensureSheetWithHeader_(DRAFTS_SHEET, DRAFTS_HEADER); d = readSheet_(DRAFTS_SHEET); } // 旧 drafts シートに qrJson 列を足してから書く
       writeSheetRow_(d.sheet, d.header, d.sheet.getLastRow() + 1, rec, ['createdAt', 'exchangeDate']);
     }
   } finally {
@@ -4214,4 +4231,282 @@ function qrMergeQrIntoCard_(card, payloads) {
   var ap = qrAppendCandidates_(qrStr_(card.memo), cands);
   if (ap.added.length) out.memo = ap.memo;
   return out;
+}
+
+/* ==================================================================
+ *  QR・SNS の自動振り分け（STEP3）
+ *  列追加: 人物管理に lineUrl（PERSON_HEADER には入れず、必要になった時だけ複製バックアップ後に末尾追加）
+ *  振り分けロジックは末尾の qr*_ 関数群（lf-core.js の LF.qr / ingest/qr_links.py と同一仕様）
+ * ================================================================== */
+var QR_PERSON_COLS = ['lineUrl'];
+var QR_BAK_PROP = 'QR_BAK_SHEETS';
+var QR_FILL_MAX = 50;
+// スロット → 人物管理の列 / 名刺DB の列
+var QR_PERSON_SLOT_COL_ = { line: 'lineUrl', instagram: 'instagramUrl', x: 'xUrl', facebook: 'facebookUrl', other: 'otherSnsUrl', memo: 'memo' };
+var QR_CARD_SLOT_COL_ = { hp: 'URL', email: 'メール', tel: '会社TEL', mobile: '携帯' };
+
+// 名刺DB と 人物管理 を「<シート名>_bak_<yyyyMMddHHmm>」として複製（同名があれば作らない）。対象の複製名の配列を返す
+function qrBackupSheets_() {
+  var ss = ss_(), stamp = Utilities.formatDate(new Date(), 'JST', 'yyyyMMddHHmm'), made = [], names = [];
+  [SHEET_NAME, PERSON_SHEET].forEach(function (nm) {
+    var sh = ss.getSheetByName(nm);
+    if (!sh) return;
+    var bak = nm + '_bak_' + stamp;
+    names.push(bak);
+    if (ss.getSheetByName(bak)) return; // 同名があれば作らない
+    sh.copyTo(ss).setName(bak);
+    made.push(bak);
+  });
+  if (made.length) {
+    var props = PropertiesService.getScriptProperties();
+    var cur = String(props.getProperty(QR_BAK_PROP) || '');
+    props.setProperty(QR_BAK_PROP, (cur ? cur + ',' : '') + made.join(','));
+  }
+  return names; // 作った複製＋同名で既にあった複製
+}
+// 人物管理に lineUrl 列があることを保証（冪等）。無ければ先に複製バックアップ。ロックは呼び出し側。戻り値 {added, backups}
+function ensureQrCols_() {
+  var res = { added: [], backups: [] };
+  var ss = ss_(), sh = ss.getSheetByName(PERSON_SHEET);
+  if (!sh) { setupSnsBulkColumns_(); sh = ss.getSheetByName(PERSON_SHEET); }
+  var lastCol = Math.max(sh.getLastColumn(), 1);
+  var header = sh.getRange(1, 1, 1, lastCol).getValues()[0], have = colIndex_(header);
+  var missing = QR_PERSON_COLS.filter(function (k) { return have[k] === undefined; });
+  if (!missing.length) return res;
+  res.backups = qrBackupSheets_();
+  var needCols = header.length + missing.length - sh.getMaxColumns();
+  if (needCols > 0) sh.insertColumnsAfter(sh.getMaxColumns(), needCols);
+  sh.getRange(1, header.length + 1, 1, missing.length).setValues([missing]);
+  res.added = missing;
+  Logger.log('QR/SNS: 人物管理に列を追加しました: ' + missing.join(',') + '（バックアップ: ' + res.backups.join(',') + '）');
+  return res;
+}
+// GASエディタから手動実行（列だけ先に作る。fillContactLinks / addCard でも自動作成される）
+function setupQrSnsColumns() {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var r = ensureQrCols_();
+    Logger.log('setupQrSnsColumns: ' + (r.added.length ? '追加=' + r.added.join(',') + ' バックアップ=' + r.backups.join(',') : '追加なし'));
+    return r;
+  } finally { lock.releaseLock(); }
+}
+
+function qrCleanPayloads_(arr) {
+  var out = [];
+  if (!Array.isArray(arr)) return out;
+  arr.forEach(function (s) {
+    if (out.length >= 10 || typeof s !== 'string') return;
+    var v = s.trim();
+    if (v && v.length <= 2000) out.push(v);
+  });
+  return out;
+}
+function draftQrPayloads_(draftId) {
+  try {
+    var d = readSheet_(DRAFTS_SHEET), i = findDraftIdx_(d, 'draftId', draftId);
+    if (i < 0 || d.c['qrJson'] === undefined) return [];
+    var raw = String(d.rows[i][d.c['qrJson']] || '');
+    return raw ? qrCleanPayloads_(JSON.parse(raw)) : [];
+  } catch (e) { Logger.log('draftQrPayloads_: ' + e); return []; }
+}
+
+// 人物管理の1行（シート上の行→値）を {slot: 値} にする
+function qrPersonExisting_(pd, rowIdx) {
+  var o = {};
+  Object.keys(QR_PERSON_SLOT_COL_).forEach(function (slot) {
+    var col = QR_PERSON_SLOT_COL_[slot];
+    o[slot] = rowIdx >= 0 && pd && pd.c[col] !== undefined && pd.rows[rowIdx][pd.c[col]] != null ? String(pd.rows[rowIdx][pd.c[col]]) : '';
+  });
+  return o;
+}
+// 人物管理 pd に対し id の行へ {slot: 値} を書く（無ければ作成）。nextRef.n は次の新規行番号
+function qrWritePersonSlots_(pd, rowMap, id, slotVals, nextRef) {
+  var stamp = nowStamp_(), rec = {}, rowNum;
+  if (rowMap.hasOwnProperty(id)) {
+    pd.header.forEach(function (h, i) { rec[h] = pd.rows[rowMap[id]][i]; });
+    rowNum = rowMap[id] + 2;
+  } else {
+    pd.header.forEach(function (h) { rec[h] = ''; });
+    rec.contactId = id; rec.organized = false; rec.createdAt = stamp;
+    rowNum = nextRef.n++;
+  }
+  Object.keys(slotVals).forEach(function (slot) { if (QR_PERSON_SLOT_COL_[slot]) rec[QR_PERSON_SLOT_COL_[slot]] = slotVals[slot]; });
+  rec.updatedAt = stamp;
+  writeSheetRow_(pd.sheet, pd.header, rowNum, rec, personDateFields_());
+  if (!rowMap.hasOwnProperty(id)) rowMap[id] = rowNum - 2;
+}
+function qrPersonRowMap_(pd) {
+  var m = {};
+  pd.rows.forEach(function (r, i) { var k = String(r[pd.c['contactId']]); if (!m.hasOwnProperty(k)) m[k] = i; });
+  return m;
+}
+
+// addCard 用: card の line/instagram/x/facebook/otherUrls を人物管理へ（空欄だけ埋める・違えば memo に候補）。hp は名刺DB URL
+// ロックは addCardToSheet が取得済み。失敗しても呼び出し側で握りつぶす
+function qrApplyToNewCard_(sh, header, newRowNum, newId, card) {
+  var urls = [card.line, card.instagram, card.x, card.facebook].concat(String(card.otherUrls || '').split(/\r?\n/))
+    .map(function (v) { return qrNormalizeUrl_(v); }).filter(function (v) { return v; });
+  if (!urls.length) return;
+  ensureQrCols_();
+  var pd = readSheet_(PERSON_SHEET), rm = qrPersonRowMap_(pd);
+  var existing = qrPersonExisting_(pd, rm.hasOwnProperty(newId) ? rm[newId] : -1);
+  existing.hp = String(card.url || '').trim();
+  var res = qrMergeContactLinks_(existing, { urls: urls, emails: [], tels: [] });
+  if (!res.changed) return;
+  var slotVals = {};
+  Object.keys(res.updates).forEach(function (k) { if (k !== 'hp') slotVals[k] = res.updates[k]; });
+  if (res.candidates.length) slotVals.memo = res.memo;
+  if (Object.keys(slotVals).length) qrWritePersonSlots_(pd, rm, newId, slotVals, { n: pd.sheet.getLastRow() + 1 });
+  if (res.updates.hp) {
+    var ui = header.indexOf('URL');
+    if (ui >= 0) sh.getRange(newRowNum, ui + 1).setValue(safeCell_(res.updates.hp));
+  }
+}
+
+function qrSlotCur_(slot, cardVals, personVals) {
+  return QR_CARD_SLOT_COL_[slot] ? cardVals[slot] : personVals[slot];
+}
+
+// 名刺DB の行（id→{row, deleted, vals{slot}}）。書き込まない
+function qrReadCards_(ids) {
+  var want = {}; ids.forEach(function (x) { want[String(x)] = true; });
+  var d = readCards_(['id', 'URL', 'メール', '会社TEL', '携帯', DELETED_COL]), c = colIndex_(d.header), out = {};
+  d.rows.forEach(function (r, i) {
+    var id = String(r[c['id']] == null ? '' : r[c['id']]);
+    if (!want[id] || out.hasOwnProperty(id)) return;
+    var vals = {};
+    Object.keys(QR_CARD_SLOT_COL_).forEach(function (slot) {
+      var col = QR_CARD_SLOT_COL_[slot];
+      vals[slot] = c[col] !== undefined && r[c[col]] != null ? String(r[c[col]]) : '';
+    });
+    out[id] = { row: i + 2, deleted: isDeletedRow_(r, c), vals: vals };
+  });
+  return { byId: out, header: d.header, c: c };
+}
+
+function fillContactLinks_(body) {
+  body = body || {};
+  var mode = body.mode === 'restore' ? 'restore' : 'fill';
+  var dryRun = body.dryRun === true, backup = body.backup === true;
+  var items = body.items;
+  if (!Array.isArray(items)) return { ok: false, error: 'bad_items' };
+  if (items.length > QR_FILL_MAX) return { ok: false, error: 'too_many' };
+  var ids = items.map(function (it) { return String((it && it.id) || ''); });
+  var lock = null;
+  if (!dryRun) { lock = LockService.getScriptLock(); lock.waitLock(30000); }
+  try {
+    var cards = qrReadCards_(ids);
+    var pd = null;
+    try { pd = readSheet_(PERSON_SHEET); } catch (e) { pd = null; }
+    var rm = pd ? qrPersonRowMap_(pd) : {};
+    var plan = []; // 書き込み予定 {id, cardSlots, personSlots}
+    var out = [], counts;
+    if (mode === 'fill') {
+      counts = { targets: items.length, fillCards: 0, fillCells: 0, candidateCards: 0, candidateLines: 0, unchanged: 0, notFound: 0, deleted: 0 };
+      items.forEach(function (it, n) {
+        var id = ids[n], card = cards.byId[id];
+        if (!id || !card) { counts.notFound++; out.push({ id: id, status: 'not_found' }); return; }
+        if (card.deleted) { counts.deleted++; out.push({ id: id, status: 'deleted' }); return; }
+        var pv = qrPersonExisting_(pd, rm.hasOwnProperty(id) ? rm[id] : -1);
+        var existing = { hp: card.vals.hp, email: card.vals.email, tel: card.vals.tel, mobile: card.vals.mobile,
+          line: pv.line, instagram: pv.instagram, x: pv.x, facebook: pv.facebook, other: pv.other, memo: pv.memo };
+        var res = qrMergeContactLinks_(existing, (it && it.found) || {});
+        var updates = {}, before = {}, cells = 0;
+        Object.keys(res.updates).forEach(function (k) { updates[k] = res.updates[k]; before[k] = existing[k]; cells++; });
+        if (res.candidates.length) { updates.memo = res.memo; before.memo = existing.memo; }
+        var status = cells ? 'fill' : (res.candidates.length ? 'candidate' : 'unchanged');
+        if (status === 'fill') counts.fillCards++;
+        if (res.candidates.length) { counts.candidateCards++; counts.candidateLines += res.candidates.length; }
+        if (status === 'unchanged') counts.unchanged++;
+        counts.fillCells += cells;
+        out.push({ id: id, status: status, updates: updates, before: before, candidates: res.candidates, memoBefore: existing.memo, memoAfter: res.memo });
+        if (status !== 'unchanged') plan.push({ id: id, vals: updates });
+      });
+    } else {
+      counts = { targets: items.length, restoredCells: 0, skippedCells: 0, notFound: 0 };
+      items.forEach(function (it, n) {
+        var id = ids[n], card = cards.byId[id];
+        if (!id || !card) { counts.notFound++; out.push({ id: id, status: 'not_found' }); return; }
+        var pv = qrPersonExisting_(pd, rm.hasOwnProperty(id) ? rm[id] : -1);
+        var after = (it && it.after) || {}, bf = (it && it.before) || {}, vals = {}, restored = 0, skipped = 0;
+        Object.keys(after).forEach(function (slot) {
+          if (!QR_CARD_SLOT_COL_[slot] && !QR_PERSON_SLOT_COL_[slot]) return;
+          var cur = qrSlotCur_(slot, card.vals, pv);
+          if (String(cur) === String(after[slot] == null ? '' : after[slot])) { vals[slot] = String(bf[slot] == null ? '' : bf[slot]); restored++; }
+          else skipped++;
+        });
+        counts.restoredCells += restored; counts.skippedCells += skipped;
+        out.push({ id: id, status: restored ? 'restore' : 'skip', restored: restored, skipped: skipped });
+        if (restored) plan.push({ id: id, vals: vals });
+      });
+    }
+    var data = { mode: mode, dryRun: dryRun, counts: counts, items: out, backups: [] };
+    if (dryRun || !plan.length) return { ok: true, data: data }; // 書き込みが無ければ列追加も複製もしない
+
+    // ---- 書き込み ----
+    if (backup) data.backups = qrBackupSheets_();
+    var er = ensureQrCols_();
+    er.backups.forEach(function (b) { if (data.backups.indexOf(b) < 0) data.backups.push(b); });
+    pd = readSheet_(PERSON_SHEET); rm = qrPersonRowMap_(pd);
+    var sh = getSheet_(), cardHeader = sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getValues()[0], cc = colIndex_(cardHeader);
+    var nextRef = { n: pd.sheet.getLastRow() + 1 }, changed = [];
+    plan.forEach(function (p) {
+      var personVals = {}, hasPerson = false;
+      Object.keys(p.vals).forEach(function (slot) {
+        if (QR_CARD_SLOT_COL_[slot]) {
+          var ci = cc[QR_CARD_SLOT_COL_[slot]];
+          if (ci !== undefined) sh.getRange(cards.byId[p.id].row, ci + 1).setValue(safeCell_(p.vals[slot]));
+        } else { personVals[slot] = p.vals[slot]; hasPerson = true; }
+      });
+      if (hasPerson) qrWritePersonSlots_(pd, rm, p.id, personVals, nextRef);
+      changed.push(p.id);
+    });
+    var idx = cardIndex_(changed);
+    touchRows_(idx, changed);
+    invalidateBootstrapCache_();
+    return { ok: true, data: data };
+  } finally {
+    if (lock) lock.releaseLock();
+  }
+}
+
+// 画像（表裏・サムネ）がある名刺の {contactId, sourceFile}（QR バックフィル用。sourceFile は備考の scan:<name>、無ければ ''）
+function cardsForQrBackfill_() {
+  var names = ['id', '備考', THUMB_COL, DELETED_COL].concat(IMAGE_COLS);
+  var d = readCards_(names), c = colIndex_(d.header), items = [];
+  d.rows.forEach(function (r) {
+    if (isDeletedRow_(r, c)) return;
+    var has = false;
+    IMAGE_COLS.concat([THUMB_COL]).forEach(function (k) { if (c[k] !== undefined && String(r[c[k]] || '').trim()) has = true; });
+    if (!has) return;
+    var biko = c['備考'] !== undefined ? String(r[c['備考']] || '') : '';
+    var m = biko.match(/^scan:([^\/]+?)(?:\s*\/|$)/);
+    items.push({ contactId: String(r[c['id']]), sourceFile: m ? m[1].trim() : '' });
+  });
+  return { items: items };
+}
+
+// GASエディタから手動実行: 純ロジックの合成ケース＋ fillContactLinks の dryRun（書き込みなし）。ログは pass/fail と件数のみ
+function testQrSns() {
+  var checks = [];
+  var chk = function (name, ok) { checks.push({ name: name, ok: !!ok }); };
+  chk('classify line', qrClassifyUrl_('https://line.me/ti/p/abc') === 'line');
+  chk('classify web', qrClassifyUrl_('www.example.com') === 'web');
+  var p = qrParsePayload_('MECARD:N:A;TEL:090-0000-0000;EMAIL:a@example.com;URL:https://example.com;;');
+  chk('parse mecard', p.urls.length === 1 && p.emails.length === 1 && p.tels.length === 1);
+  var m = qrMergeContactLinks_({ line: 'https://line.me/ti/p/old', memo: 'm' }, { urls: ['https://line.me/ti/p/new', 'https://x.com/example'], emails: [], tels: [] });
+  chk('merge fill+candidate', m.updates.x === 'https://x.com/example' && m.candidates.length === 1 && m.changed);
+  var cd = qrMergeQrIntoCard_({ email: 'ai@example.com', memo: '' }, ['mailto:qr@example.com']);
+  chk('card qr priority', cd.email === 'qr@example.com' && cd.memo.indexOf('[AI候補]') === 0);
+  var dr = readCards_(['id', DELETED_COL]), dc = colIndex_(dr.header), id = '';
+  for (var i = 0; i < dr.rows.length && !id; i++) if (!isDeletedRow_(dr.rows[i], dc)) id = String(dr.rows[i][dc['id']]);
+  if (id) {
+    var r = fillContactLinks_({ mode: 'fill', dryRun: true, items: [{ id: id, found: { urls: ['https://www.instagram.com/example_user'], emails: [], tels: [] } }] });
+    chk('fillContactLinks dryRun ok', r.ok && r.data.dryRun === true && r.data.counts.targets === 1);
+  } else chk('fillContactLinks dryRun (対象なし)', true);
+  var pass = checks.every(function (x) { return x.ok; });
+  Logger.log('testQrSns: ' + (pass ? 'PASS' : 'FAIL') + ' ' + checks.filter(function (x) { return x.ok; }).length + '/' + checks.length +
+    (pass ? '' : ' NG=' + checks.filter(function (x) { return !x.ok; }).map(function (x) { return x.name; }).join(',')));
+  return { pass: pass, checks: checks.length };
 }
