@@ -100,7 +100,7 @@ function seedToken(context) {
     await page.evaluate(function () { return navigator.serviceWorker.ready.then(function () { return true; }); });
     await waitFor(function () { return page.evaluate(function () { return !!navigator.serviceWorker.controller; }); }, 15000, 'SW が制御');
     var cached = await page.evaluate(function () { return caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.open(k).then(function (c) { return c.keys().then(function (rs) { return { k: k, urls: rs.map(function (r) { return new URL(r.url).pathname; }) }; }); }); })); }); });
-    check('SW: meishi-shell-v3 に ./ index.html lf-core.js vendor/jsQR.js だけが入る（個人データ・GAS 応答は入らない）', cached.length === 1 && cached[0].k === 'meishi-shell-v3' && cached[0].urls.slice().sort().join() === '/,/index.html,/lf-core.js,/vendor/jsQR.js', J(cached));
+    check('SW: meishi-shell-v4 に ./ index.html lf-core.js atena-core.js vendor/jsQR.js だけが入る（個人データ・GAS 応答は入らない）', cached.length === 1 && cached[0].k === 'meishi-shell-v4' && cached[0].urls.slice().sort().join() === '/,/atena-core.js,/index.html,/lf-core.js,/vendor/jsQR.js', J(cached));
 
     /* ---- 3. オフライン: リロードしても動く ---- */
     var servedBefore = state.served, logBefore = mock.st.log.length;
@@ -122,6 +122,11 @@ function seedToken(context) {
     await page.fill('#eightSearch', 'たむさん');
     await waitFor(function () { return page.evaluate(function () { return PERF.search.hits > 5; }); }, 5000, 'ニックネーム検索');
     check('オフライン: ニックネームで絞り込める', true, '');
+    // atena-core.js もオフラインで読め、#atena 画面が開く
+    await page.evaluate(function () { location.hash = '#atena'; });
+    await waitFor(function () { return page.evaluate(function () { return typeof AtenaCore === 'object' && !document.getElementById('view-atena').hidden; }); }, 5000, 'オフライン #atena');
+    check('オフライン: atena-core.js が読め #atena（年賀状 宛名CSV）が開く', true, '');
+    await page.evaluate(function () { location.hash = '#home'; });
     await page.fill('#eightSearch', '会話メモ8');
     await sleep(400);
     var before = await page.evaluate(function () { return document.getElementById('eightCount').textContent; });
@@ -222,7 +227,7 @@ function seedToken(context) {
     await page.evaluate(function () { lfSync(); });
     await waitFor(function () { return page.evaluate(function () { return document.getElementById('login').style.display !== 'none' && !localStorage.getItem('msToken'); }); }, 20000, 'ログイン画面');
     var wiped = await page.evaluate(function () { return indexedDB.databases().then(function (dbs) { return caches.keys().then(function (ks) { return { dbs: dbs.map(function (d) { return d.name; }), caches: ks, ls: Object.keys(localStorage) }; }); }); });
-    check('REVOKED: meishi2・meishi が消え、localStorage のトークンも消えてログイン画面に戻る（キャッシュは全削除後に SW がアプリ本体だけ入れ直す）', wiped.dbs.indexOf('meishi2') < 0 && wiped.dbs.indexOf('meishi') < 0 && wiped.caches.every(function (k) { return k === 'meishi-shell-v3'; }) && wiped.ls.filter(function (k) { return k === 'msToken' || k.indexOf('ms') === 0; }).length === 0, J(wiped));
+    check('REVOKED: meishi2・meishi が消え、localStorage のトークンも消えてログイン画面に戻る（キャッシュは全削除後に SW がアプリ本体だけ入れ直す）', wiped.dbs.indexOf('meishi2') < 0 && wiped.dbs.indexOf('meishi') < 0 && wiped.caches.every(function (k) { return k === 'meishi-shell-v4'; }) && wiped.ls.filter(function (k) { return k === 'msToken' || k.indexOf('ms') === 0; }).length === 0, J(wiped));
     await context.close();
 
     /* ---- 7. ?mock=1 でエラーなく動く ---- */
