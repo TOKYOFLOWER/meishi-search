@@ -13,7 +13,7 @@ while ((m = re.exec(html))) {
   try { new Function(m[2]); console.log('OK   script #' + n + '（行 ' + line + '〜）'); }
   catch (e) { fails++; console.log('NG   script #' + n + '（行 ' + line + '〜）: ' + e.message); }
 }
-['lf-core.js', 'sw.js'].forEach(function (f) {
+['lf-core.js', 'atena-core.js', 'sw.js'].forEach(function (f) {
   try { new Function(fs.readFileSync(path.join(__dirname, '..', f), 'utf8')); console.log('OK   ' + f); }
   catch (e) { fails++; console.log('NG   ' + f + ': ' + e.message); }
 });
