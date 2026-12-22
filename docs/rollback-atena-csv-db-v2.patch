@@ -1,0 +1,32 @@
+diff --git a/index.html b/index.html
+index 8d378e5..ec502dc 100644
+--- a/index.html
++++ b/index.html
+@@ -3261,7 +3261,7 @@
+   // 全カードの全項目を端末内に持ち、起動・一覧・検索・詳細・新着・集計は端末内で処理する（通信しない）。
+   // 裏で sync(差分) して反映する。純粋ロジックは lf-core.js（LFCore）。
+   // 旧 DB「meishi」(list / thumbs / scanQueue) は変更しない（thumbs と scanQueue は従来どおり使う。list は読まない・消さない）。
+-  var LF_DB_NAME = 'meishi2', LF_DB_VERSION = 1, LF_SCHEMA = 1;
++  var LF_DB_NAME = 'meishi2', LF_DB_VERSION = 2, LF_SCHEMA = 1; // 版2 = 年賀状機能で atena ストアを足した版。ロールバック後も下げない（下げると版2の端末でDBが開けない）
+   var LF = { recs:{}, rev:null, ready:false, syncing:false, again:false, lastSyncAt:0, noPersist:MOCK,
+              liveCache:null, pending:{}, stale:{}, idQueue:null, waiters:[], lastOp:null, lastFullAt:0 };
+   var PERF = {}; // 計測用（sync / search / bootMs）。STEP6 で画面に出す
+@@ -3285,6 +3285,7 @@
+         if(!db.objectStoreNames.contains('cards')) db.createObjectStore('cards', { keyPath:'id' });
+         if(!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
+         if(!db.objectStoreNames.contains('outbox')) db.createObjectStore('outbox', { keyPath:'n', autoIncrement:true }); // STEP4 で使う
++        if(!db.objectStoreNames.contains('atena')) db.createObjectStore('atena', { keyPath:'id' }); // 年賀状の出力用データ。このロールバック版では使わず定義だけ残す
+       };
+       req.onsuccess = function(){
+         var db = req.result;
+@@ -3336,8 +3337,8 @@
+     if(LF.noPersist) return Promise.resolve();
+     return lf2Open().then(function(db){
+       return new Promise(function(resolve, reject){
+-        var tx = db.transaction(['cards','meta'], 'readwrite');
+-        tx.objectStore('cards').clear(); tx.objectStore('meta').clear();
++        var tx = db.transaction(['cards','meta','atena'], 'readwrite');
++        tx.objectStore('cards').clear(); tx.objectStore('meta').clear(); tx.objectStore('atena').clear(); // atena にも個人情報の修正が残るのでログアウトで消す
+         tx.oncomplete = function(){ resolve(); };
+         tx.onerror = function(){ reject(tx.error); };
+       });
