@@ -72,7 +72,7 @@ var SYNC_PROP_PREFIX_ = '';                // テスト時のみ差し替える�
 var SYNC_NEXT_ = 0, SYNC_DIRTY_ = false, SYNC_COLS_ = null; // 1回の実行内の状態
 var SYNC_IDS_MAX = 500;                    // sync の ids モードで1回に返す最大件数
 // 書き込み action の二重実行防止（opId）。CacheService の上限は6時間
-var OP_ACTIONS = ['savePerson', 'updateNickname', 'markOrganized', 'addContact', 'snsMarkChecked', 'snsSave', 'snsRemove', 'bulkContactApply', 'deleteCards', 'restoreCards', 'updateHistory', 'updateExchange'];
+var OP_ACTIONS = ['savePerson', 'updateNickname', 'markOrganized', 'addContact', 'snsMarkChecked', 'snsSave', 'snsRemove', 'bulkContactApply', 'deleteCards', 'restoreCards', 'updateHistory', 'updateExchange', 'bulkTags'];
 var OP_PENDING_SEC = 180, OP_DONE_SEC = 21600;
 var LITE_EDGE = 900;             // cardImage size:'lite' の長辺(px)
 
@@ -186,6 +186,8 @@ function route_(body) {
     out = updateHistory_(body);
   } else if (body.action === 'updateExchange') {
     out = updateExchange_(body);
+  } else if (body.action === 'bulkTags') {
+    out = bulkTags_(body);
   } else if (body.action === 'eventNames') {
     out = { ok: true, data: getEventNames_() };
   } else if (body.action === 'tags') {
@@ -1545,6 +1547,80 @@ function updateNickname_(input) {
     touchRows_(g.idx, [id]);
     invalidateBootstrapCache_();
     return { ok: true, data: { id: id, nickname: nick, updatedAt: now } };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ---- 一括タグ（年賀状タグなど）: 人物管理.tags だけを集合演算で追加・解除する ----
+var BULK_TAGS_MAX = 100;
+// 配列でもカンマ区切り文字列でも、カンマで分けて trim・空除去・重複除去した配列にする
+function bulkTagList_(v) {
+  return parseTags_(Array.isArray(v) ? v.join(',') : v).filter(function (t, i, a) { return a.indexOf(t) === i; });
+}
+// 既存タグの順を保ち、remove は所持分だけ削除、add は未所持だけ末尾に追加（add と remove に同じタグがあれば残す）。再適用しても同じ結果
+function bulkTagsApply_(cur, add, remove) {
+  var a = {}, rm = {}, have = {};
+  add.forEach(function (t) { a[t] = true; });
+  remove.forEach(function (t) { rm[t] = true; });
+  var out = cur.filter(function (t) { return !rm[t] || a[t]; });
+  out.forEach(function (t) { have[t] = true; });
+  add.forEach(function (t) { if (!have[t]) { have[t] = true; out.push(t); } });
+  return out;
+}
+// bulkTags {ids:[最大100], add:[...], remove:[...]}。organized・他の列は変えない（人物管理の行が無い名刺は organized=false で新規作成）。
+// 存在しない/削除済みの id は skipped に数えて続行。opId（OP_ACTIONS）で再送しても同じ結果。
+function bulkTags_(input) {
+  input = input || {};
+  var ids = idsFromBody_(input, 0);
+  if (!ids.length) return { ok: false, error: 'missing_ids' };
+  if (ids.length > BULK_TAGS_MAX) return { ok: false, error: 'too_many', max: BULK_TAGS_MAX };
+  var add = bulkTagList_(input.add), remove = bulkTagList_(input.remove);
+  if (!add.length && !remove.length) return { ok: false, error: 'no_tags' };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var idx = cardIndex_(ids);
+    var targets = [], skipped = 0;
+    ids.forEach(function (id) {
+      if (!idx.rowById.hasOwnProperty(id) || idx.deletedById[id]) skipped++; else targets.push(id);
+    });
+    var personD = readSheet_(PERSON_SHEET);
+    var pHeader = personD.header, pc = personD.c;
+    if (pc['tags'] === undefined || pc['updatedAt'] === undefined) return { ok: false, error: 'no_tags_column' };
+    var pIdx = {};
+    personD.rows.forEach(function (r, i) { var k = String(r[pc['contactId']]); if (!pIdx.hasOwnProperty(k)) pIdx[k] = i; });
+    var now = nowStamp_();
+    var nPerson = personD.rows.length;
+    var tagVals = personD.rows.map(function (r) { return [r[pc['tags']]]; });
+    var updVals = personD.rows.map(function (r) { return [r[pc['updatedAt']]]; });
+    var changed = 0, existingHit = false, newRows = [], changedIds = [];
+    targets.forEach(function (id) {
+      var cur, i = pIdx.hasOwnProperty(id) ? pIdx[id] : -1;
+      cur = i >= 0 ? bulkTagList_(tagVals[i][0]) : [];
+      var nxt = bulkTagsApply_(cur, add, remove);
+      if (nxt.join(',') === cur.join(',')) return;
+      changed++; changedIds.push(id);
+      if (i >= 0) { tagVals[i][0] = safeCell_(nxt.join(',')); updVals[i][0] = now; existingHit = true; }
+      else {
+        var rec = { contactId: id, organized: false, tags: nxt.join(','), createdAt: now, updatedAt: now };
+        newRows.push(pHeader.map(function (h) { return safeCell_(rec.hasOwnProperty(h) ? rec[h] : ''); }));
+      }
+    });
+    if (existingHit) {
+      personD.sheet.getRange(2, pc['tags'] + 1, nPerson, 1).setValues(tagVals);
+      personD.sheet.getRange(2, pc['updatedAt'] + 1, nPerson, 1).setNumberFormat('@').setValues(updVals);
+    }
+    if (newRows.length) {
+      var pStart = personD.sheet.getLastRow() + 1;
+      personDateFields_().forEach(function (f) {
+        var ix = pHeader.indexOf(f);
+        if (ix >= 0) personD.sheet.getRange(pStart, ix + 1, newRows.length, 1).setNumberFormat('@');
+      });
+      personD.sheet.getRange(pStart, 1, newRows.length, pHeader.length).setValues(newRows);
+    }
+    if (changedIds.length) { touchRows_(idx, changedIds); invalidateBootstrapCache_(); }
+    return { ok: true, data: { requested: ids.length, changed: changed, skipped: skipped, updatedAt: now } };
   } finally {
     lock.releaseLock();
   }

@@ -380,6 +380,8 @@
   #eightSelBar button{font-size:12.5px; padding:9px 10px; border-radius:10px; border:1px solid var(--line); background:#fff; color:var(--ink);}
   #eightSelBar button.danger{background:#c0262d; color:#fff; border-color:#c0262d; font-weight:700;}
   #eightSelBar button:disabled{opacity:.45;}
+  #eightSelBar .selnengaWrap{font-size:12.5px; display:inline-flex; align-items:center; gap:4px;}
+  #eightSelBar #eightNengaYear{width:4.2em; font-size:14px; padding:7px 6px; border:1px solid var(--line); border-radius:8px; text-align:center;}
   .selhint{width:100%; font-size:12px; color:#c0262d; padding-left:4px;}
   .selhint:empty{display:none;}
   .deletebox{padding:28px 16px 48px; background:var(--paper);}
@@ -460,6 +462,37 @@
   .sc-cand{padding:8px 0; border-bottom:1px dashed var(--line); font-size:13.5px;}
   .sc-cand:last-child{border-bottom:none;}
   .sc-cand span{display:block; font-size:12px; color:var(--muted);}
+  /* 年賀状 宛名CSV */
+  .at-top{display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:10px 16px; background:#fff; border-bottom:1px solid var(--line); font-size:13.5px;}
+  .at-top input{width:80px; padding:8px 10px; font-size:16px; border:1px solid var(--line); border-radius:10px; background:var(--paper);}
+  .at-tagname{font-size:12px; color:var(--muted);}
+  .at-sum{display:flex; gap:8px; padding:10px 16px; background:#fff;}
+  .at-sum div{flex:1; text-align:center; border:1px solid var(--line); border-radius:12px; padding:6px 4px; font-size:11px; color:var(--muted);}
+  .at-sum b{display:block; font-size:20px; color:var(--ink);}
+  .at-mourn{padding:9px 16px; font-size:12.5px; line-height:1.6; background:#f1efe8; color:var(--ink); word-break:break-all;}
+  .at-out{padding:6px 16px 10px; background:#fff; display:flex; flex-wrap:wrap; gap:8px;}
+  .at-out button, .at-match button, .at-item button, .at-dup button{font-size:13px; padding:9px 12px; border-radius:10px; border:1px solid var(--line); background:#fff; color:var(--ink);}
+  .at-out button.primary{flex:1 1 100%; padding:12px; font-size:14px; font-weight:700; background:var(--accent); color:#fff; border-color:var(--accent);}
+  .at-out button:disabled{opacity:.45;}
+  .at-outmsg{flex:1 1 100%; padding:9px 12px; border-radius:10px; background:#e2efe6; color:#1f5a3c; font-size:13px; line-height:1.6;}
+  .at-hint{flex:1 1 100%; font-size:11.5px; color:var(--muted); line-height:1.6; padding:2px 0;}
+  .at-match{background:#fff; padding:0 16px 40px; margin-top:10px;} .at-match .sc-sec{padding-left:0;} .at-match select{margin:4px 0 8px;}
+  .at-item{background:#fff; border-bottom:1px solid var(--line); padding:11px 16px;}
+  .at-item.ex .at-head{opacity:.55}
+  .at-st{display:inline-block; font-size:11px; padding:2px 8px; border-radius:999px; margin-right:6px; background:#e2efe6; color:#1f7a4c;}
+  .at-st.review{background:#fbe3e3; color:#b00020;} .at-st.ex{background:#f1efe8; color:var(--muted);}
+  .at-nm{font-size:15px; font-weight:700; word-break:break-all;}
+  .at-ln{font-size:12.5px; color:var(--text); margin-top:2px; word-break:break-all;}
+  .at-why{font-size:12px; color:#b00020; margin-top:3px; line-height:1.5;} .at-warn{font-size:12px; color:#8a6100; margin-top:3px; line-height:1.5;} .at-chg{font-size:12px; color:#1f5a3c; margin-top:3px;}
+  .at-btns{display:flex; gap:8px; margin-top:8px;}
+  .at-edit{margin-top:8px; padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:var(--paper);}
+  .at-edit .sc-f{margin:7px 0;} .at-edit details{margin-top:8px;} .at-edit summary{font-size:12.5px; color:var(--muted);}
+  .at-dup{background:#fdf3ea; border-bottom:1px solid #f0dcc4; padding:10px 16px; font-size:13px;}
+  .at-duph{font-weight:700; margin-bottom:4px;}
+  .at-dup label, .at-mrow label{display:flex; gap:8px; align-items:flex-start; padding:4px 0; line-height:1.5; word-break:break-all;}
+  .at-dup input[type=radio], .at-mrow input[type=checkbox]{width:18px; height:18px; flex:none; margin-top:2px;}
+  .at-mrow{padding:9px 0; border-bottom:1px solid var(--line); font-size:13px;}
+  .at-msub{font-size:12px; color:var(--muted); margin-left:26px;}
   /* 撮影画面 */
   #view-scan{position:fixed; inset:0; z-index:120; background:#000;}
   #view-scan[hidden]{display:none;}
@@ -536,6 +569,7 @@
       <div class="entry" id="entryUnorg"><b>–</b><span>未整理</span></div>
       <div class="entry" id="entryFollow"><b>–</b><span>要フォロー</span></div>
     </div>
+    <button type="button" class="sc-trayentry" id="entryAtena">🎍 年賀状 宛名CSV</button>
     <button type="button" class="sc-trayentry" id="trayEntry">📥 確認トレイ<span class="sc-badge" id="trayBadge" hidden>0</span></button>
 
     <!-- Eight風 一覧UI: 全件をキャッシュから即表示し、検索バー・並び替えで絞り込む -->
@@ -707,6 +741,31 @@
     </div>
   </section>
 
+  <!-- 年賀状 宛名CSV（プリントパック atena.csv 形式）。修正・除外は端末内(IndexedDB atena)だけに保存し、名刺DBには書き戻さない -->
+  <section data-view="atena" id="view-atena" hidden>
+    <div class="sc-note">「年賀状YYYY」タグの付いた名刺から、プリントパックの宛名印刷用CSVを作ります。修正・除外はこの端末の中だけに保存され、名刺DB（スプレッドシート）は変更されません。</div>
+    <div class="at-top"><span>年賀状</span><input type="text" id="atYear" inputmode="numeric" maxlength="4" value="2027" aria-label="年賀状タグの年"><span class="at-tagname" id="atTagName"></span></div>
+    <div class="at-sum">
+      <div>出力OK<b id="atCntOk">0</b></div><div>要確認<b id="atCntReview">0</b></div><div>除外<b id="atCntEx">0</b></div>
+    </div>
+    <div class="at-mourn" id="atMourn" hidden></div>
+    <div class="at-out">
+      <button type="button" class="primary" id="atOutAll">OK分だけ出力</button>
+      <button type="button" id="atOutTest">先頭1件だけテスト出力</button>
+      <div class="at-outmsg" id="atOutMsg" hidden></div>
+      <div class="at-hint">住所・会社名などの長さの警告は、プリントパックの公式上限ではなく目安です。出力は端末に直接保存され、サーバーには送信されません。</div>
+    </div>
+    <div id="atDup"></div>
+    <div id="atList"></div>
+    <div class="at-match">
+      <div class="sc-sec">既存リスト（年賀状リスト2026など）との照合</div>
+      <div class="at-hint">CSVを選ぶと、氏名＋郵便番号／氏名＋会社名が一致する宛名を重複候補として出します（旧字体・空白・全角半角は無視）。照合はこの端末の中だけで行い、読み込んだ内容は保存も送信もしません。この画面を離れると破棄します。</div>
+      <input type="file" id="atFile" accept=".csv,text/csv,text/plain">
+      <div id="atMap"></div>
+      <div id="atMatch"></div>
+    </div>
+  </section>
+
   <!-- 設定 -->
   <section data-view="settings" id="view-settings" hidden>
     <div class="heading">速度計測</div>
@@ -735,6 +794,9 @@
   <span class="selcount" id="eightSelCount">0件選択中</span>
   <button type="button" id="eightSelAll">表示中を全選択</button>
   <button type="button" id="eightSelClear">解除</button>
+  <span class="selnengaWrap">年賀状<input type="text" id="eightNengaYear" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" value="2027" aria-label="年賀状タグの年"></span>
+  <button type="button" id="eightNengaAdd" disabled>年賀状タグ付け</button>
+  <button type="button" id="eightNengaDel" disabled>年賀状タグ解除</button>
   <button type="button" class="danger" id="eightSelDelete" disabled>削除</button>
   <span class="selhint" id="eightSelHint"></span>
 </div>
@@ -743,6 +805,7 @@
 <datalist id="eventNamesList"></datalist>
 
 <script src="lf-core.js"></script>
+<script src="atena-core.js"></script>
 <script>
   // ▼▼ あなたのGAS Web App URL（/exec） ▼▼
   var GAS_URL = 'https://script.google.com/macros/s/AKfycbypcs3Kz4DYFcQtLwRxY4bSPM0ZO_6bjpNwCC1cEPWs8hNer1qWKtRVxTWB9j3aQOHz-g/exec';
@@ -852,6 +915,7 @@
     stats: '読み込み中…',
     filters: '読み込み中…',
     cardImage: '画像を取得中…',
+    bulkTags: '保存中…',
     deleteCards: '削除しています…',
     restoreCards: '復元しています…',
     purgeCards: '完全に削除しています…',
@@ -1255,7 +1319,7 @@
     var h = location.hash.replace(/^#/,'') || 'home';
     var parts = h.split('/');
     var view = parts[0], param = parts[1];
-    var titleMap = { home:'名刺検索', search:'検索結果', 'new':'新着名刺', review:'整理モード', person:'人物詳細', sns:'SNS確認', settings:'設定', tray:'確認トレイ', draft:'下書きの確認', scan:'撮影' };
+    var titleMap = { home:'名刺検索', search:'検索結果', 'new':'新着名刺', review:'整理モード', person:'人物詳細', sns:'SNS確認', settings:'設定', tray:'確認トレイ', draft:'下書きの確認', scan:'撮影', atena:'年賀状 宛名CSV' };
 
     if(view==='search'){
       eightLeaveHome_();
@@ -1272,7 +1336,7 @@
       loadStats();
       return;
     }
-    if(['home','new','review','person','sns','settings','tray','draft','scan'].indexOf(view)===-1) view='home';
+    if(['home','new','review','person','sns','settings','tray','draft','scan','atena'].indexOf(view)===-1) view='home';
     if(view==='scan' && !scanSession){ location.replace('#home'); return; } // 撮影設定なし(リロード直後など)はホームへ
     eightLeaveHome_();
     showView(view);
@@ -1287,9 +1351,10 @@
     else if(view==='tray'){ initTrayView(); }
     else if(view==='draft'){ initDraftView(param); }
     else if(view==='scan'){ initScanView(); }
+    else if(view==='atena'){ initAtenaView(); }
   }
   function showView(name){
-    ['home','new','review','person','sns','settings','tray','draft','scan'].forEach(function(v){ EL('view-'+v).hidden = (v!==name); });
+    ['home','new','review','person','sns','settings','tray','draft','scan','atena'].forEach(function(v){ EL('view-'+v).hidden = (v!==name); });
   }
   EL('backBtn').onclick = function(){
     if(window.history.length>1){ window.history.back(); } else { location.hash='#home'; }
@@ -1305,6 +1370,7 @@
   // ---- 入口カード ----
   EL('entryNew').onclick = function(){ location.hash='#new'; };
   EL('entryUnorg').onclick = function(){ pendingNewOptions={days:30, onlyUnorganized:true}; location.hash='#new'; };
+  EL('entryAtena').onclick = function(){ location.hash='#atena'; };
   EL('entryFollow').onclick = function(){ pendingSearchQuery={followDue:true}; location.hash='#search'; };
 
   function applyStats(stats){
@@ -2534,6 +2600,19 @@
       if(action==='listDelta' && body.sinceVersion===mockVersion) return {ok:true, data:{ changed:false, version:mockVersion }};
       return {ok:true, data:{ changed:true, items:mockItems, deletedIds:mockDeleted, version:mockVersion }};
     }
+    if(action==='bulkTags'){
+      var mbAdd = body.add || [], mbRm = body.remove || [], mbCh = 0, mbSk = 0;
+      (body.ids||[]).forEach(function(id){
+        var mp = findMockPerson(id);
+        if(!mp || MOCK_TRASH[id]){ mbSk++; return; }
+        var cur = (mp.crm.tags || []).slice();
+        var nxt = cur.filter(function(t){ return mbRm.indexOf(t) < 0 || mbAdd.indexOf(t) >= 0; });
+        mbAdd.forEach(function(t){ if(nxt.indexOf(t) < 0) nxt.push(t); });
+        if(nxt.join(',') !== cur.join(',')){ mp.crm.tags = nxt; mbCh++; }
+      });
+      if(mbCh) MOCK_VER++;
+      return {ok:true, data:{ requested:(body.ids||[]).length, changed:mbCh, skipped:mbSk, updatedAt:todayStr()+' 12:00:00' }};
+    }
     if(action==='deleteCards' || action==='restoreCards'){
       var mCnt = 0;
       (body.ids||[]).forEach(function(id){
@@ -2959,6 +3038,23 @@
       showUndoToast_(res);
     });
   });
+  // 選択した名刺に「年賀状YYYY」タグを一括で追加・解除する（既存タグは触らない・二重に付けない）。100件ごとに1操作（lfWrite）
+  function eightNengaTag_(adding){
+    var yr = EL('eightNengaYear').value.replace(/[０-９]/g, function(c){ return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).trim();
+    if(!/^\d{4}$/.test(yr)){ toast('年は4桁の数字で入力してください'); return; }
+    var ids = eightSelIds_();
+    if(!ids.length) return;
+    var tag = '年賀状' + yr, changed = 0;
+    for(var i = 0; i < ids.length; i += LFCore.BULK_TAGS_MAX){
+      var part = ids.slice(i, i + LFCore.BULK_TAGS_MAX);
+      var body = adding ? { ids:part, add:[tag], remove:[] } : { ids:part, add:[], remove:[tag] };
+      if(!lfWrite('bulkTags', body, '「' + tag + '」' + (adding ? '付け' : '解除') + '（' + part.length + '件）')) return;
+      changed += (LF.lastOp && LF.lastOp.counts ? LF.lastOp.counts.changed : 0);
+    }
+    toast('「' + tag + '」を' + (adding ? '付けました' : '解除しました') + '（' + changed + '件変更・選択' + ids.length + '件）');
+  }
+  EL('eightNengaAdd').addEventListener('click', function(){ eightNengaTag_(true); });
+  EL('eightNengaDel').addEventListener('click', function(){ eightNengaTag_(false); });
   // 画面遷移で一覧(ホーム)を離れたら選択モードを抜ける
   function eightLeaveHome_(){ if(eightSelectMode) eightSetSelectMode_(false); }
 
@@ -2969,6 +3065,7 @@
     var msg = on ? '' : 'オンライン時に操作してください';
     // 削除は端末内で即時反映する（オフラインでも可）。ゴミ箱の操作だけオンライン必須
     var del = EL('eightSelDelete'); if(del) del.disabled = eightSelIds_().length === 0;
+    ['eightNengaAdd', 'eightNengaDel'].forEach(function(bid){ var nb = EL(bid); if(nb) nb.disabled = eightSelIds_().length === 0; });
     EL('eightSelHint').textContent = '';
     EL('personDeleteBtn').disabled = false;
     EL('personDeleteHint').textContent = '';
@@ -3261,7 +3358,7 @@
   // 全カードの全項目を端末内に持ち、起動・一覧・検索・詳細・新着・集計は端末内で処理する（通信しない）。
   // 裏で sync(差分) して反映する。純粋ロジックは lf-core.js（LFCore）。
   // 旧 DB「meishi」(list / thumbs / scanQueue) は変更しない（thumbs と scanQueue は従来どおり使う。list は読まない・消さない）。
-  var LF_DB_NAME = 'meishi2', LF_DB_VERSION = 1, LF_SCHEMA = 1;
+  var LF_DB_NAME = 'meishi2', LF_DB_VERSION = 2, LF_SCHEMA = 1;
   var LF = { recs:{}, rev:null, ready:false, syncing:false, again:false, lastSyncAt:0, noPersist:MOCK,
              liveCache:null, pending:{}, stale:{}, idQueue:null, waiters:[], lastOp:null, lastFullAt:0 };
   var PERF = {}; // 計測用（sync / search / bootMs）。STEP6 で画面に出す
@@ -3270,7 +3367,7 @@
     bad_date:'日付を確認してください', bad_event:'イベント名を入力してください', too_long:'入力が長すぎます（ニックネーム50・イベント名100・メモ2000文字まで）',
     history_not_found:'他の端末で変更された可能性があります。同期後にもう一度編集してください', no_fields:'変更する項目がありません', missing_id:'対象がありません',
     bad_url:'https:// から始まる URL を入力してください', bad_domain:'このSNSのドメインではありません', bad_platform:'SNSの種類を確認してください',
-    missing_ids:'対象がありません'
+    missing_ids:'対象がありません', too_many:'一度に処理できるのは100件までです', no_tags:'タグを指定してください'
   };
 
   // ---- meishi2 ----
@@ -3285,6 +3382,7 @@
         if(!db.objectStoreNames.contains('cards')) db.createObjectStore('cards', { keyPath:'id' });
         if(!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
         if(!db.objectStoreNames.contains('outbox')) db.createObjectStore('outbox', { keyPath:'n', autoIncrement:true }); // STEP4 で使う
+        if(!db.objectStoreNames.contains('atena')) db.createObjectStore('atena', { keyPath:'id' }); // 年賀状 宛名の出力用の修正・除外（名刺DBには書き戻さない）
       };
       req.onsuccess = function(){
         var db = req.result;
@@ -3330,14 +3428,22 @@
       });
     }).catch(function(){});
   }
-  // ログアウト用: cards と meta だけ消す（outbox は消さない）
+  // ログアウト用: cards・meta・atena(年賀状宛名の修正)を消す（outbox は消さない）。atena は MOCK でも保存しているので noPersist でも消す
   function lf2ClearData_(){
     LF.recs = {}; LF.rev = null; LF.liveCache = null;
-    if(LF.noPersist) return Promise.resolve();
+    if(LF.noPersist){
+      return lf2Open().then(function(db){
+        return new Promise(function(resolve){
+          var tx = db.transaction(['atena'], 'readwrite');
+          tx.objectStore('atena').clear();
+          tx.oncomplete = tx.onerror = tx.onabort = function(){ resolve(); };
+        });
+      }).catch(function(){});
+    }
     return lf2Open().then(function(db){
       return new Promise(function(resolve, reject){
-        var tx = db.transaction(['cards','meta'], 'readwrite');
-        tx.objectStore('cards').clear(); tx.objectStore('meta').clear();
+        var tx = db.transaction(['cards','meta','atena'], 'readwrite');
+        tx.objectStore('cards').clear(); tx.objectStore('meta').clear(); tx.objectStore('atena').clear();
         tx.oncomplete = function(){ resolve(); };
         tx.onerror = function(){ reject(tx.error); };
       });
@@ -3506,7 +3612,7 @@
   // lfWrite は端末内へ即時反映して outbox に積むところまでを同期で行い、送信は lfKick_ が裏で順に行う（同時に1件・同じ名刺の順序を守る）。
   // LF.pending[id] = outbox に載っている操作の件数（その名刺は sync で上書きしない）。
   LF.outbox = []; LF.sending = false; LF.backoffScale = 1; LF.kickTimer = null; LF.outboxSeq = 1;
-  var LF_REJECT = ['not_found', 'deleted', 'missing_id', 'missing_ids', 'bad_date', 'bad_event', 'bad_platform', 'bad_url', 'bad_domain', 'too_long', 'missing_required', 'unknown_action', 'history_not_found', 'no_fields'];
+  var LF_REJECT = ['not_found', 'deleted', 'missing_id', 'missing_ids', 'bad_date', 'bad_event', 'bad_platform', 'bad_url', 'bad_domain', 'too_long', 'missing_required', 'unknown_action', 'history_not_found', 'no_fields', 'too_many', 'no_tags'];
   var LF_MAX_ATTEMPTS = 5;
   function lfOutboxCount_(){ return LF.outbox.length; }
   try { Object.defineProperty(PERF, 'outbox', { get: lfOutboxCount_, enumerable: true }); } catch(e){}
@@ -4416,6 +4522,338 @@
     if((action === 'bootstrap' || action === 'sync') && res && res.data){ res.data.draftCount = pend().length; }
     return res;
   };
+</script>
+<script>
+  // ==================== 年賀状 宛名CSV（#atena）====================
+  // 対象: 端末内の名刺のうち「年賀状YYYY」タグ付き。変換・検証は atena-core.js(AtenaCore)。
+  // 修正・除外・重複の選択は IndexedDB 'atena'（{id, edits, excluded, keepChoice}）にだけ保存し、名刺DB(API)には一切書き込まない。
+  // 既存リストの内容は変数(ATS.existing)にだけ持ち、保存も送信もしない（画面を離れると破棄）。
+  var ATS = { year:'2027', items:[], mourning:[], store:{}, groups:[], open:{}, forced:{}, existing:null, timers:{}, bound:false, token:0 };
+  var AT_MAIN = ['郵便番号','住所１','住所２','住所３','会社名','部署１','役職名１','姓１','名１','敬称１'];
+  var AT_REASON = {
+    'postal-invalid':'郵便番号が7桁の数字になりません', 'address-empty':'住所がありません', 'address-no-pref':'住所が都道府県から始まっていません',
+    'address-no-number':'番地（数字）が見つかりません', 'address-ambiguous':'住所の分け方に確信が持てません', 'address-mismatch':'住所の分割結果が元の住所と一致しません',
+    'name-split-ambiguous':'姓と名の区切りが不明です', 'no-name-no-company':'氏名も会社名もありません', 'duplicate':'重複の可能性があります（残す方を選んでください）'
+  };
+  function atReasonJa(r){
+    if(AT_REASON[r]) return AT_REASON[r];
+    var m = r.match(/^variant-ambiguous:(.+)$/); if(m) return '「'+m[1]+'」は新字体への変換先が決まりません';
+    m = r.match(/^unencodable:(.+)$/); if(m) return '「'+m[1]+'」はプリントパックで使える文字コード(Shift-JIS)にありません';
+    return r;
+  }
+  function atWarnJa(w){
+    var m = w.match(/^long:(.+):(\d+)>(\d+)$/);
+    return m ? '「'+m[1]+'」が長めです（'+m[2]+'文字／目安'+m[3]+'文字。公式上限ではなく目安）' : w;
+  }
+  function atTag(){ return '年賀状'+ATS.year; }
+  function atName(rec){ var c = rec.card; return c.name || c.company || rec.id; }
+
+  // ---- 保存（IndexedDB 'atena'）----
+  function atLoadStore(){
+    return lf2Open().then(function(db){
+      return new Promise(function(resolve, reject){
+        var tx = db.transaction('atena', 'readonly'), rq = tx.objectStore('atena').getAll();
+        tx.oncomplete = function(){ resolve(rq.result || []); };
+        tx.onerror = tx.onabort = function(){ reject(tx.error); };
+      });
+    }).catch(function(){ return []; });
+  }
+  function atFlush(id){
+    clearTimeout(ATS.timers[id]); delete ATS.timers[id];
+    if(typeof LF_WIPING !== 'undefined' && LF_WIPING) return Promise.resolve();
+    var st = ATS.store[id];
+    var empty = !st || (!(st.edits && Object.keys(st.edits).length) && !st.excluded && !st.keepChoice);
+    return lf2Open().then(function(db){
+      return new Promise(function(resolve){
+        var tx = db.transaction('atena', 'readwrite'), os = tx.objectStore('atena');
+        if(empty){ os.delete(id); } else { os.put(st); }
+        tx.oncomplete = tx.onerror = tx.onabort = function(){ resolve(); };
+      });
+    }).catch(function(){});
+  }
+  function atSave(id, now){
+    clearTimeout(ATS.timers[id]);
+    if(now){ return atFlush(id); }
+    ATS.timers[id] = setTimeout(function(){ atFlush(id); }, 250);
+  }
+  function atFlushAll(){ Object.keys(ATS.timers).forEach(function(id){ atFlush(id); }); }
+  function atSt(id){ if(!ATS.store[id]) ATS.store[id] = { id:id, edits:{}, excluded:false }; return ATS.store[id]; }
+
+  // ---- 計算 ----
+  function atEval(it){
+    var st = ATS.store[it.id] || {}, edits = st.edits || {}, keys = Object.keys(edits);
+    var res;
+    if(keys.length){
+      var row = {};
+      AC_HEADER().forEach(function(h){ row[h] = (h in edits) ? edits[h] : it.base.row[h]; });
+      res = AtenaCore.checkRow(row);
+      var addrEdited = keys.some(function(k){ return k === '住所１' || k === '住所２' || k === '住所３'; });
+      if(!addrEdited){ it.base.reasons.forEach(function(r){ if(/^address-/.test(r) && res.reasons.indexOf(r) < 0){ res.reasons.push(r); res.status = 'review'; } }); }
+    } else {
+      res = { row:it.base.row, status:it.base.status, reasons:it.base.reasons.slice(), warnings:it.base.warnings.slice(), changes:it.base.changes.slice() };
+    }
+    (ATS.forced[it.id] || []).forEach(function(c){ var r = 'unencodable:'+c; if(res.reasons.indexOf(r) < 0){ res.reasons.push(r); res.status = 'review'; } });
+    it.res = res; it.excluded = !!st.excluded;
+  }
+  function AC_HEADER(){ return AtenaCore.HEADER; }
+  function atEvalAll(){
+    ATS.items.forEach(atEval);
+    var unresolved = ATS.groups.filter(function(g){ return !g.ids.some(function(id){ var s = ATS.store[id]; return s && s.keepChoice; }); });
+    var entries = ATS.items.filter(function(it){ return !it.excluded; }).map(function(it){ return { id:it.id, result:it.res }; });
+    AtenaCore.markDuplicates(entries, unresolved);
+  }
+  function atCompute(){
+    var tag = atTag();
+    ATS.items = []; ATS.mourning = [];
+    lfLive().forEach(function(rec){
+      if(!AtenaCore.hasTag(rec, tag)) return;
+      if(AtenaCore.isMourning(rec)){ ATS.mourning.push(rec); return; }
+      ATS.items.push({ id:rec.id, rec:rec, base:AtenaCore.buildAtena(rec.card) });
+    });
+    ATS.groups = AtenaCore.findDuplicates(ATS.items.map(function(it){ return { id:it.id, card:it.rec.card }; }));
+    atEvalAll();
+  }
+  function atCounts(){
+    var ok = 0, rv = 0, ex = ATS.mourning.length;
+    ATS.items.forEach(function(it){ if(it.excluded) ex++; else if(it.res.status === 'ok') ok++; else rv++; });
+    return { ok:ok, review:rv, ex:ex };
+  }
+
+  // ---- 描画 ----
+  function atItemClass(it){ return it.excluded ? 'ex' : (it.res.status === 'ok' ? 'ok' : 'review'); }
+  function atHeadHtml(it){
+    var r = it.res.row, k = atItemClass(it);
+    var label = k === 'ex' ? '除外' : (k === 'ok' ? '出力OK' : '要確認');
+    var nm = (r['姓１']+' '+r['名１']).trim() + (r['敬称１'] ? ' '+r['敬称１'] : '');
+    var h = '<span class="at-st '+k+'">'+label+'</span><span class="at-nm">'+esc(nm || '（氏名なし）')+'</span>';
+    h += '<div class="at-ln">〒'+esc(r['郵便番号'])+'　'+esc(r['住所１']+r['住所２']+(r['住所３'] ? ' '+r['住所３'] : ''))+'</div>';
+    var co = [r['会社名'], r['部署１'], r['役職名１']].filter(Boolean).join('　');
+    if(co) h += '<div class="at-ln">'+esc(co)+'</div>';
+    if(it.res.reasons.length && k !== 'ex') h += '<div class="at-why">'+it.res.reasons.map(function(x){ return '要確認: '+esc(atReasonJa(x)); }).join('<br>')+'</div>';
+    if(it.res.warnings.length) h += '<div class="at-warn">'+it.res.warnings.map(function(x){ return '注意: '+esc(atWarnJa(x)); }).join('<br>')+'</div>';
+    if(it.res.changes.length) h += '<div class="at-chg">旧字体を変換: '+esc(it.res.changes.join('、'))+'</div>';
+    return h;
+  }
+  function atBtnsHtml(it){
+    var edited = ATS.store[it.id] && ATS.store[it.id].edits && Object.keys(ATS.store[it.id].edits).length;
+    return '<button type="button" data-act="edit">'+(ATS.open[it.id] ? '編集を閉じる' : '編集')+'</button>'
+      + '<button type="button" data-act="ex">'+(it.excluded ? '除外を解除' : '除外')+'</button>'
+      + (edited ? '<button type="button" data-act="reset">修正を元に戻す</button>' : '');
+  }
+  function atEditHtml(it){
+    // 入力欄には「修正済みの値(変換前の入力)」を出す: 修正があればその値、なければ変換済みの値
+    var edits = (ATS.store[it.id] && ATS.store[it.id].edits) || {};
+    var f = function(col){ var v = (col in edits) ? edits[col] : it.res.row[col]; return '<div class="sc-f"><label>'+esc(col)+'</label><input type="text" data-col="'+esc(col)+'" value="'+esc(v)+'" autocomplete="off"></div>'; };
+    var h = AT_MAIN.map(f).join('');
+    var more = AtenaCore.HEADER.filter(function(c){ return AT_MAIN.indexOf(c) < 0; });
+    h += '<details><summary>連名（2〜6人目）の欄（通常は空のまま）</summary>'+more.map(f).join('')+'</details>';
+    return h;
+  }
+  function atItemHtml(it){
+    return '<div class="at-item '+atItemClass(it)+'" data-id="'+esc(it.id)+'"><div class="at-head">'+atHeadHtml(it)+'</div>'
+      + '<div class="at-btns">'+atBtnsHtml(it)+'</div>'
+      + (ATS.open[it.id] ? '<div class="at-edit">'+atEditHtml(it)+'</div>' : '')+'</div>';
+  }
+  function atSummary(){
+    var c = atCounts();
+    EL('atCntOk').textContent = c.ok; EL('atCntReview').textContent = c.review; EL('atCntEx').textContent = c.ex;
+    EL('atOutAll').disabled = c.ok === 0; EL('atOutTest').disabled = c.ok === 0;
+    EL('atTagName').textContent = 'タグ: '+atTag();
+    var mb = EL('atMourn');
+    if(ATS.mourning.length){
+      mb.hidden = false;
+      mb.textContent = '「喪中」タグ付きのため自動で除外: '+ATS.mourning.length+'件（'+ATS.mourning.map(atName).join('、')+'）';
+    } else { mb.hidden = true; mb.textContent = ''; }
+  }
+  function atRenderDup(){
+    var box = EL('atDup');
+    box.innerHTML = ATS.groups.map(function(g, gi){
+      var cur = null, all = false;
+      g.ids.forEach(function(id){ var s = ATS.store[id]; if(s && s.keepChoice === true) cur = id; if(s && s.keepChoice === 'all') all = true; });
+      var byJa = g.by === 'name+company' ? '氏名＋会社名' : '氏名＋郵便番号';
+      var rows = g.ids.map(function(id){
+        var it = ATS.items.filter(function(x){ return x.id === id; })[0]; if(!it) return '';
+        var r = it.res.row;
+        return '<label><input type="radio" name="atdup'+gi+'" data-gi="'+gi+'" value="'+esc(id)+'"'+(cur === id ? ' checked' : '')+'><span>'+esc((r['姓１']+' '+r['名１']).trim()+'　'+r['会社名']+'　〒'+r['郵便番号']+' '+r['住所１']+r['住所２'])+'</span></label>';
+      }).join('');
+      return '<div class="at-dup"><div class="at-duph">重複候補（'+byJa+'が一致）— 残す方を選んでください</div>'+rows
+        + '<label><input type="radio" name="atdup'+gi+'" data-gi="'+gi+'" value="__all"'+(all ? ' checked' : '')+'><span>全部残す</span></label></div>';
+    }).join('');
+  }
+  function atRenderList(){
+    var order = { review:0, ok:1, ex:2 };
+    var items = ATS.items.slice().sort(function(a, b){ return order[atItemClass(a)] - order[atItemClass(b)]; });
+    var box = EL('atList');
+    if(!items.length){
+      box.innerHTML = '<div class="sc-empty">'+(ATS.mourning.length ? '出力できる宛名がありません（すべて喪中で除外されています）。' :
+        '「'+esc(atTag())+'」タグの付いた名刺がありません。<br>名刺一覧で「選択」から送り先を選び、「年賀状タグ付け」を押してください。')+'</div>';
+    } else { box.innerHTML = items.map(atItemHtml).join(''); }
+  }
+  function atRender(){ atSummary(); atRenderDup(); atRenderList(); }
+  function atFind(id){ return ATS.items.filter(function(x){ return x.id === id; })[0]; }
+
+  // ---- 操作 ----
+  function atOnListClick(e){
+    var b = e.target.closest && e.target.closest('button[data-act]'); if(!b) return;
+    var el = b.closest('.at-item'), id = el.getAttribute('data-id'), it = atFind(id); if(!it) return;
+    var act = b.getAttribute('data-act');
+    if(act === 'edit'){ ATS.open[id] = !ATS.open[id]; atRender(); }
+    else if(act === 'ex'){ atSt(id).excluded = !it.excluded; atSave(id, true); atEvalAll(); atRender(); }
+    else if(act === 'reset'){ atSt(id).edits = {}; atSave(id, true); atEvalAll(); atRender(); }
+  }
+  function atOnListInput(e){
+    var inp = e.target; var col = inp.getAttribute && inp.getAttribute('data-col'); if(!col) return;
+    var el = inp.closest('.at-item'), id = el.getAttribute('data-id'), it = atFind(id); if(!it) return;
+    var st = atSt(id);
+    if(inp.value === it.base.row[col]) delete st.edits[col]; else st.edits[col] = inp.value;
+    delete ATS.forced[id];
+    atSave(id);
+    atEvalAll();
+    ATS.items.forEach(function(x){ // 重複の判定も変わり得るので全件の見出しを更新（入力欄は再描画しない）
+      var e2 = EL('atList').querySelector('.at-item[data-id="'+x.id.replace(/"/g, '')+'"]');
+      if(e2){ e2.className = 'at-item '+atItemClass(x); e2.querySelector('.at-head').innerHTML = atHeadHtml(x); e2.querySelector('.at-btns').innerHTML = atBtnsHtml(x); }
+    });
+    atSummary();
+  }
+  function atOnDupChange(e){
+    var r = e.target; if(!r.getAttribute || r.getAttribute('data-gi') == null) return;
+    var g = ATS.groups[+r.getAttribute('data-gi')]; if(!g) return;
+    var v = r.value;
+    g.ids.forEach(function(id){
+      var st = atSt(id);
+      if(v === '__all'){ st.keepChoice = 'all'; st.excluded = false; }
+      else if(id === v){ st.keepChoice = true; st.excluded = false; }
+      else { st.keepChoice = false; st.excluded = true; }
+      atSave(id, true);
+    });
+    atEvalAll(); atRender();
+  }
+
+  // ---- 出力 ----
+  function atBadChars(row){
+    var map = AtenaCore.getCp932Map(), out = [];
+    AtenaCore.HEADER.forEach(function(h){ AtenaCore.encodeCp932(row[h], map).bad.forEach(function(c){ if(out.indexOf(c) < 0) out.push(c); }); });
+    return out;
+  }
+  function atSaveBlob(name, bytes){
+    var blob = new Blob([bytes], { type:'text/csv' });
+    var url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = name; a.style.display = 'none';
+    document.body.appendChild(a); a.click();
+    setTimeout(function(){ document.body.removeChild(a); URL.revokeObjectURL(url); }, 4000);
+  }
+  function atOutput(testOnly){
+    var okItems = ATS.items.filter(function(it){ return !it.excluded && it.res.status === 'ok'; });
+    if(!okItems.length){ toast('出力できる宛名がありません'); return; }
+    var bad = 0;
+    okItems.forEach(function(it){
+      var chars = atBadChars(it.res.row);
+      if(chars.length){ ATS.forced[it.id] = chars; bad++; }
+    });
+    if(bad){ atEvalAll(); atRender(); toast('出力できない文字を含む宛名 '+bad+'件 を要確認に戻しました。確認して直してください'); return; }
+    var target = testOnly ? okItems.slice(0, 1) : okItems;
+    var files = AtenaCore.buildCsvFiles(target.map(function(it){ return it.res.row; }), new Date());
+    if(files.some(function(f){ return f.bad.length; })){ toast('出力できない文字があるため中止しました'); return; }
+    files.forEach(function(f, i){ setTimeout(function(){ atSaveBlob(f.name, f.bytes); }, i*500); });
+    var m = EL('atOutMsg'); m.hidden = false;
+    m.textContent = (testOnly ? 'テスト出力: 先頭1件を ' : target.length+'件を ')+files.map(function(f){ return f.name; }).join('、')+' として端末に保存しました。Excelで開いて保存し直さず、そのままアップロードしてください。'
+      + (!testOnly && ATS.items.length > target.length ? '（要確認・除外の '+(ATS.items.length-target.length)+'件 は含まれていません）' : '');
+  }
+
+  // ---- 既存リスト照合（変数のみ。保存・送信しない）----
+  function atDropExisting(){
+    ATS.existing = null;
+    EL('atMap').innerHTML = ''; EL('atMatch').innerHTML = '';
+    try { EL('atFile').value = ''; } catch(e){}
+  }
+  function atOnFile(){
+    var f = EL('atFile').files && EL('atFile').files[0]; if(!f) return;
+    var fr = new FileReader();
+    fr.onload = function(){
+      var dec = AtenaCore.decodeAuto(new Uint8Array(fr.result));
+      var rows = AtenaCore.parseCsv(dec.text);
+      if(rows.length < 2){ toast('データ行がありません'); atDropExisting(); return; }
+      var gc = AtenaCore.guessColumns(rows[0]);
+      ATS.existing = { enc:dec.encoding, header:rows[0], rows:rows.slice(1), gc:gc, cols:null };
+      if(!gc.needsMapping){ ATS.existing.cols = gc.columns; EL('atMap').innerHTML = '<div class="at-hint">見出しが atena.csv と同じなので自動で対応付けました（'+esc(dec.encoding)+'）。</div>'; atRunMatch(); }
+      else { atRenderMap(); EL('atMatch').innerHTML = ''; }
+    };
+    fr.onerror = function(){ toast('ファイルを読めませんでした'); };
+    fr.readAsArrayBuffer(f);
+  }
+  function atRenderMap(){
+    var ex = ATS.existing, sg = ex.gc.suggest;
+    var kinds = [['name','氏名の列'], ['company','会社名の列'], ['postal','郵便番号の列'], ['address','住所の列']];
+    var h = '<div class="at-hint">見出しが atena.csv と違うため、列を選んでください（'+esc(ex.enc)+'で読み込みました）。</div>';
+    kinds.forEach(function(k){
+      h += '<div class="sc-f"><label>'+k[1]+'</label><select data-k="'+k[0]+'"><option value="">（なし）</option>'
+        + ex.gc.candidates.map(function(c){ return '<option value="'+c.index+'"'+(sg[k[0]][0] === c.index ? ' selected' : '')+'>'+(c.index+1)+'列目: '+esc(c.label)+'</option>'; }).join('')+'</select></div>';
+    });
+    h += '<button type="button" id="atRunMatch">この列で照合する</button>';
+    EL('atMap').innerHTML = h;
+    EL('atRunMatch').onclick = function(){
+      var cols = {};
+      kinds.forEach(function(k){ var v = EL('atMap').querySelector('select[data-k="'+k[0]+'"]').value; cols[k[0]] = v === '' ? [] : [+v]; });
+      if(!cols.name.length){ toast('氏名の列を選んでください'); return; }
+      ex.cols = cols; atRunMatch();
+    };
+  }
+  function atRunMatch(){
+    var ex = ATS.existing; if(!ex || !ex.cols) return;
+    var entries = ATS.items.map(function(it){ return { id:it.id, row:it.res.row }; });
+    var ms = AtenaCore.matchExisting(entries, ex.rows, ex.cols);
+    var by = {}, order = [];
+    ms.forEach(function(m){ if(!by[m.id]){ by[m.id] = []; order.push(m.id); } by[m.id].push(m); });
+    var cell = function(r, idxs){ return (idxs || []).map(function(i){ return r[i] || ''; }).join(' '); };
+    var h = '<div class="sc-sec" style="padding-left:0">重複候補 '+order.length+'件（チェックした宛名は出力から除外します。初期は除外しません）</div>';
+    if(!order.length) h += '<div class="at-hint">重複候補は見つかりませんでした。</div>';
+    order.forEach(function(id){
+      var it = atFind(id); if(!it) return;
+      var r = it.res.row;
+      h += '<div class="at-mrow"><label><input type="checkbox" data-mid="'+esc(id)+'"'+(it.excluded ? ' checked' : '')+'><span><b>'+esc((r['姓１']+' '+r['名１']).trim() || r['会社名'])+'</b>　〒'+esc(r['郵便番号'])+'　除外する</span></label>';
+      by[id].slice(0, 3).forEach(function(m){
+        var er = ex.rows[m.existingIndex];
+        h += '<div class="at-msub">既存リスト '+(m.existingIndex+2)+'行目: '+esc([cell(er, ex.cols.name), cell(er, ex.cols.company), cell(er, ex.cols.postal)].filter(Boolean).join('　'))+'（'+(m.by === 'name+postal' ? '氏名＋郵便番号' : '氏名＋会社名')+'が一致）</div>';
+      });
+      h += '</div>';
+    });
+    EL('atMatch').innerHTML = h;
+  }
+  function atOnMatchChange(e){
+    var cb = e.target; var id = cb.getAttribute && cb.getAttribute('data-mid'); if(!id) return;
+    atSt(id).excluded = cb.checked; atSave(id, true); atEvalAll(); atSummary(); atRenderDup(); atRenderList();
+  }
+
+  // ---- 画面 ----
+  function atBind(){
+    if(ATS.bound) return; ATS.bound = true;
+    EL('atList').addEventListener('click', atOnListClick);
+    EL('atList').addEventListener('input', atOnListInput);
+    EL('atDup').addEventListener('change', atOnDupChange);
+    EL('atMatch').addEventListener('change', atOnMatchChange);
+    EL('atFile').addEventListener('change', atOnFile);
+    EL('atOutAll').onclick = function(){ atOutput(false); };
+    EL('atOutTest').onclick = function(){ atOutput(true); };
+    EL('atYear').addEventListener('change', function(){
+      var v = EL('atYear').value.trim().replace(/[０-９]/g, function(c){ return String.fromCharCode(c.charCodeAt(0)-0xFEE0); });
+      if(!/^\d{4}$/.test(v)){ toast('年は4桁の数字で入力してください'); EL('atYear').value = ATS.year; return; }
+      ATS.year = v; EL('atYear').value = v; ATS.open = {}; atCompute(); atRender(); if(ATS.existing && ATS.existing.cols) atRunMatch();
+    });
+    window.addEventListener('hashchange', function(){ if((location.hash.replace(/^#/, '') || 'home').split('/')[0] !== 'atena'){ atFlushAll(); atDropExisting(); } });
+    window.addEventListener('pagehide', atFlushAll);
+  }
+  function initAtenaView(){
+    atBind();
+    var tk = ++ATS.token;
+    EL('atYear').value = ATS.year; EL('atOutMsg').hidden = true; atDropExisting();
+    EL('atList').innerHTML = '<div class="spin">読み込み中…</div>';
+    Promise.all([atLoadStore(), new Promise(function(r){ lfOnReady_(r); })]).then(function(res){
+      if(tk !== ATS.token) return;
+      ATS.store = {}; res[0].forEach(function(s){ ATS.store[s.id] = s; });
+      ATS.open = {}; ATS.forced = {};
+      atCompute(); atRender();
+    });
+  }
 </script>
 </body>
 </html>
