@@ -119,12 +119,25 @@
     var p = findPref(full);
     if (!p) return { a1: '', a2: '', a3: '', ok: false, reason: 'address-no-pref', normalized: normalized, full: full };
     var rest = full.slice(p.length);
-    var m = rest.match(/[０-９]/);
+    // 町名の一部になる数字（北１条西、第２地割、３番街、２号線 など）を読み飛ばす
+    var pos = 0, m = null, mm;
+    while (true) {
+      mm = rest.slice(pos).match(/[０-９]+/);
+      if (!mm) { m = null; break; }
+      var di = pos + mm.index, dEnd = di + mm[0].length, nx = rest.slice(dEnd);
+      var tk = nx.match(/^(条[東西南北]?|番町|番街|区|号線)/);
+      if (tk) { pos = dEnd + tk[0].length; continue; }
+      if (di > 0 && rest[di - 1] === '第') { pos = dEnd + nx.match(/^[^０-９－\s\u3000]*/)[0].length; continue; }
+      m = { index: di, len: mm[0].length }; break;
+    }
     if (!m) return { a1: '', a2: '', a3: '', ok: false, reason: 'address-no-number', normalized: normalized, full: full };
     var town = rest.slice(0, m.index), after = rest.slice(m.index);
     var num = '';
     var kj = town.match(/[一二三四五六七八九十〇]+丁目$/); // 漢数字の丁目は番地側へ
     if (kj) { num = kj[0]; town = town.slice(0, town.length - kj[0].length); }
+    // 安全弁: 最初の数字の塊の直後が 丁・－・番・の・空白・末尾 以外なら確信なし
+    var after1 = after.slice(m.len);
+    var safe = after1 === '' || /^[丁－番の\s\u3000]/.test(after1);
     var nm = after.match(/^[０-９－丁目番地号の]+/);
     var chunk = nm[0];
     var trail = chunk.match(/[－の]+$/); // 末尾の区切りは建物側へ戻す
@@ -133,7 +146,7 @@
     var bld = after.slice(chunk.length);
     var a1 = stripWs(p + town), a2 = stripWs(num), a3 = bld.replace(/^[\s\u3000]+|[\s\u3000]+$/g, '');
     var res = { a1: a1, a2: a2, a3: a3, ok: true, reason: '', normalized: normalized, full: full };
-    if (!stripWs(town)) { res.ok = false; res.reason = 'address-ambiguous'; return res; }
+    if (!safe || !stripWs(town)) { res.ok = false; res.reason = 'address-ambiguous'; return res; }
     if (/^[一二三四五六七八九十〇]/.test(bld)) { res.ok = false; res.reason = 'address-ambiguous'; return res; } // 番地の続きに漢数字
     if (stripWs(a1 + a2 + a3) !== normalized) { res.ok = false; res.reason = 'address-mismatch'; return res; }
     return res;
@@ -141,6 +154,46 @@
 
   // ---------- 宛名 ----------
   function emptyRow() { var r = {}; AC.HEADER.forEach(function (h) { r[h] = ''; }); return r; }
+
+  // 旧字体・異体字変換（全35列、row を直接更新）→ CP932 変換不能チェック → 長さ警告。戻り値 changes
+  function finishRow(row, reasons, warnings, cp932Map) {
+    var changes = [];
+    AC.HEADER.forEach(function (h) {
+      var v = applyVariants(row[h]);
+      row[h] = v.text;
+      v.changes.forEach(function (c) { if (changes.indexOf(c) < 0) changes.push(c); });
+      v.ambiguous.forEach(function (c) { var r = 'variant-ambiguous:' + c; if (reasons.indexOf(r) < 0) reasons.push(r); });
+    });
+    var map = cp932Map || getCp932Map();
+    AC.HEADER.forEach(function (h) {
+      var e = encodeCp932(row[h], map);
+      e.bad.forEach(function (c) { var r = 'unencodable:' + c; if (reasons.indexOf(r) < 0) reasons.push(r); });
+    });
+    var L = AC.LIMITS;
+    [['住所１', L.addr1], ['住所２', L.addr2], ['住所３', L.addr3], ['会社名', L.company], ['部署１', L.dept], ['役職名１', L.title]].forEach(function (p) {
+      if (lenOf(row[p[0]]) > p[1]) warnings.push('long:' + p[0] + ':' + lenOf(row[p[0]]) + '>' + p[1]);
+    });
+    return changes;
+  }
+
+  // 画面で修正された35列行（見出し名→値）を再検証する。戻り値 {row(旧字体変換後), status, reasons, warnings, changes}
+  function checkRow(input, opts) {
+    opts = opts || {};
+    var hyphen = opts.postalHyphen !== undefined ? opts.postalHyphen : AC.POSTAL_HYPHEN;
+    var row = emptyRow();
+    AC.HEADER.forEach(function (h) { row[h] = str(input && input[h]).replace(/\r\n|[\r\n\t]/g, ' ').trim(); });
+    var reasons = [], warnings = [];
+    var pc = normalizePostal(row['郵便番号'], hyphen);
+    if (pc.ok) row['郵便番号'] = pc.value; else reasons.push('postal-invalid');
+    var a1 = stripWs(row['住所１']);
+    if (!a1) reasons.push('address-empty');
+    else if (!findPref(a1)) reasons.push('address-no-pref');
+    if (a1 && !/[0-9０-９]/.test(row['住所２'])) reasons.push('address-no-number');
+    if (!row['姓１']) reasons.push('no-name-no-company');
+    else if (!row['名１'] && row['敬称１'] === '様') reasons.push('name-split-ambiguous');
+    var changes = finishRow(row, reasons, warnings, opts.cp932Map);
+    return { row: row, status: reasons.length ? 'review' : 'ok', reasons: reasons, warnings: warnings, changes: changes };
+  }
 
   // 副作用なし。戻り値 {row, status:'ok'|'review', reasons, warnings, changes}
   function buildAtena(card, opts) {
@@ -177,27 +230,7 @@
       reasons.push('no-name-no-company');
     }
 
-    // 旧字体・異体字（全35列）
-    var changes = [];
-    AC.HEADER.forEach(function (h) {
-      var v = applyVariants(row[h]);
-      row[h] = v.text;
-      v.changes.forEach(function (c) { if (changes.indexOf(c) < 0) changes.push(c); });
-      v.ambiguous.forEach(function (c) { var r = 'variant-ambiguous:' + c; if (reasons.indexOf(r) < 0) reasons.push(r); });
-    });
-
-    // CP932 に変換できない文字
-    var map = opts.cp932Map || getCp932Map();
-    AC.HEADER.forEach(function (h) {
-      var e = encodeCp932(row[h], map);
-      e.bad.forEach(function (c) { var r = 'unencodable:' + c; if (reasons.indexOf(r) < 0) reasons.push(r); });
-    });
-
-    // 長さ警告
-    var L = AC.LIMITS;
-    [['住所１', L.addr1], ['住所２', L.addr2], ['住所３', L.addr3], ['会社名', L.company], ['部署１', L.dept], ['役職名１', L.title]].forEach(function (p) {
-      if (lenOf(row[p[0]]) > p[1]) warnings.push('long:' + p[0] + ':' + lenOf(row[p[0]]) + '>' + p[1]);
-    });
+    var changes = finishRow(row, reasons, warnings, opts.cp932Map);
 
     return { row: row, status: reasons.length ? 'review' : 'ok', reasons: reasons, warnings: warnings, changes: changes };
   }
@@ -353,7 +386,7 @@
     return out;
   }
 
-  AC.buildAtena = buildAtena; AC.splitAddress = splitAddress; AC.joinAddress = joinAddress; AC.normalizePostal = normalizePostal;
+  AC.buildAtena = buildAtena; AC.checkRow = checkRow; AC.splitAddress = splitAddress; AC.joinAddress = joinAddress; AC.normalizePostal = normalizePostal;
   AC.applyVariants = applyVariants; AC.toFullWidthAddr = toFullWidthAddr; AC.matchNorm = matchNorm;
   AC.findDuplicates = findDuplicates; AC.markDuplicates = markDuplicates; AC.hasTag = hasTag; AC.isMourning = isMourning;
   AC.csvCell = csvCell; AC.buildCsvFiles = buildCsvFiles;

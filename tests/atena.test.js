@@ -139,5 +139,48 @@ var recs = atenaFileRows.slice(1).map(function (rw, i) { var o = {}; AC.HEADER.f
 var mt3 = AC.matchExisting(recs, atenaFileRows.slice(1), AC.guessColumns(atenaFileRows[0]).columns);
 check('照合（atena形式で自己照合）で全行ヒット', [0, 1, 2].every(function (i) { return mt3.some(function (x) { return x.id === i; }); }), JSON.stringify(mt3));
 
+/* ===== 北海道式の町名内数字・安全弁・checkRow ===== */
+var hk = AC.buildAtena({ company: 'テスト商事', name: '山田 太郎', postal: '0600001', pref: '北海道', city: '札幌市中央区', address: '北1条西2-3-4 テストビル5F' });
+check('北1条西2-3-4: 3分割・ok', hk.status === 'ok' && hk.row['住所１'] === '北海道札幌市中央区北１条西' && hk.row['住所２'] === '２－３－４' && hk.row['住所３'] === 'テストビル５Ｆ', JSON.stringify(hk.row));
+var hk2 = AC.splitAddress('北海道', '札幌市中央区', '南3条東1丁目2番3号');
+check('南3条東1丁目2番3号', hk2.ok && hk2.a1 === '北海道札幌市中央区南３条東' && hk2.a2 === '１丁目２番３号' && hk2.a3 === '', JSON.stringify(hk2));
+var hk3 = AC.splitAddress('北海道', '札幌市北区', '北24条西5丁目1-1');
+check('北24条西5丁目1-1（2桁）', hk3.ok && hk3.a1 === '北海道札幌市北区北２４条西' && hk3.a2 === '５丁目１－１', JSON.stringify(hk3));
+var hk4 = AC.splitAddress('北海道', '旭川市', '2条通8丁目 ビル');
+check('2条通8丁目（条の後ろの通は町名側）', hk4.ok ? hk4.a1.indexOf('２条') > 0 : hk4.reason === 'address-ambiguous', JSON.stringify(hk4));
+var dai = AC.splitAddress('岩手県', '盛岡市', '第2地割5番地');
+check('第N: 第2地割5番地', dai.ok && dai.a1 === '岩手県盛岡市第２地割' && dai.a2 === '５番地', JSON.stringify(dai));
+var bn = AC.splitAddress('東京都', '千代田区', '3番街1-2');
+check('N番街は町名側', bn.ok && bn.a1 === '東京都千代田区３番街' && bn.a2 === '１－２', JSON.stringify(bn));
+var gs = AC.splitAddress('東京都', '千代田区', '国道246号線1-2');
+check('N号線は町名側', gs.ok && gs.a1 === '東京都千代田区国道２４６号線' && gs.a2 === '１－２', JSON.stringify(gs));
+['千代田5区1-2', '千代田2階 1-2', '千代田3F', '千代田5ビル1-2'].forEach(function (a) {
+  var q = AC.splitAddress('東京都', '千代田区', a);
+  check('安全弁: ' + a + ' は ok にならない', !q.ok || (q.a1 + q.a2 + q.a3) === q.normalized && /[０-９]/.test(q.a2), JSON.stringify(q));
+});
+check('安全弁: 数字直後が条/区以外の文字 → address-ambiguous', AC.splitAddress('東京都', '千代田区', '千代田3F').reason === 'address-ambiguous' && AC.splitAddress('東京都', '千代田区', '千代田5ビル1-2').reason === 'address-ambiguous', '');
+check('安全弁: 空白・末尾・番・の・丁の直後は ok', AC.splitAddress('東京都', '千代田区', '千代田1 ビル').ok && AC.splitAddress('東京都', '千代田区', '千代田3').ok && AC.splitAddress('東京都', '千代田区', '千代田1の2の3').ok, '');
+var hkRev = mk({ pref: '東京都', city: '千代田区', address: '千代田3F' });
+check('安全弁: buildAtena は review', hkRev.status === 'review' && has(hkRev, 'address-ambiguous'), JSON.stringify(hkRev.reasons));
+[ '北海道札幌市中央区北１条西２－３－４ テストビル５Ｆ' ].forEach(function (a) { var q = AC.splitAddress('', '', a); check('連結一致（pref空・全住所）', q.ok && q.a1 + q.a2 + q.a3 === q.normalized, JSON.stringify(q)); });
+
+var okRow = mk().row;
+var cr = AC.checkRow(okRow);
+check('checkRow: 正常行は ok', cr.status === 'ok' && cr.reasons.length === 0 && cr.row['郵便番号'] === '1000001', JSON.stringify(cr));
+check('checkRow: 入力を変更しない', (function () { var o = {}; AC.HEADER.forEach(function (h) { o[h] = okRow[h]; }); o['姓１'] = '髙橋'; var s0 = JSON.stringify(o); AC.checkRow(o); return JSON.stringify(o) === s0; })(), '');
+function mod(o) { var r = {}; AC.HEADER.forEach(function (h) { r[h] = okRow[h]; }); Object.keys(o).forEach(function (k) { r[k] = o[k]; }); return AC.checkRow(r); }
+check('checkRow: 郵便番号7桁でない', has(mod({ '郵便番号': '100001' }), 'postal-invalid') && has(mod({ '郵便番号': '' }), 'postal-invalid'), '');
+check('checkRow: 郵便番号 全角・ハイフン付きを正規化', mod({ '郵便番号': '１００－０００１' }).row['郵便番号'] === '1000001' && mod({ '郵便番号': '１００－０００１' }).status === 'ok', '');
+check('checkRow: 住所１空', has(mod({ '住所１': '' }), 'address-empty'), '');
+check('checkRow: 住所１が都道府県で始まらない', has(mod({ '住所１': '千代田区千代田' }), 'address-no-pref'), '');
+check('checkRow: 住所２に数字なし', has(mod({ '住所２': 'ＡＢ' }), 'address-no-number') && !has(mod({ '住所２': '1-2' }), 'address-no-number'), '');
+check('checkRow: 姓１なし → 氏名なし', has(mod({ '姓１': '' }), 'no-name-no-company'), '');
+check('checkRow: 姓１のみ＋様 → 姓名未分割', has(mod({ '名１': '' }), 'name-split-ambiguous') && !has(mod({ '名１': '', '敬称１': '御中' }), 'name-split-ambiguous'), '');
+check('checkRow: 変換不能文字', has(mod({ '名１': '太郎😀' }), 'unencodable:😀') && mod({ '名１': '太郎😀' }).status === 'review', '');
+check('checkRow: 旧字体を再変換し changes を返す', (function () { var x = mod({ '姓１': '髙橋', '住所３': '﨑ビル' }); return x.row['姓１'] === '高橋' && x.row['住所３'] === '崎ビル' && x.changes.indexOf('髙→高') >= 0 && x.changes.indexOf('﨑→崎') >= 0 && x.status === 'ok'; })(), '');
+check('checkRow: NO_CONVERT字は review', has(mod({ '姓１': '嶋田' }), 'variant-ambiguous:嶋'), '');
+check('checkRow: 長さ警告（statusは変えない）', (function () { var x = mod({ '会社名': 'あ'.repeat(21) }); return x.status === 'ok' && x.warnings.length === 1; })(), '');
+check('checkRow: 欠けた列は空扱い', AC.checkRow({}).status === 'review' && AC.checkRow({}).row['敬称６'] === '', '');
+
 console.log('\n' + (fails ? 'FAILED: ' + fails + ' / ' + nChecks : 'ALL PASS（' + nChecks + ' 件）'));
 process.exit(fails ? 1 : 0);
