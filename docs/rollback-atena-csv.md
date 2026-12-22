@@ -44,40 +44,52 @@ clasp -u tokyoflower deployments
 `deployments` が 2 件のままで、既存IDが `@34` になっていること。`/exec` が HTTP 200 を返すこと。
 （GAS のコードを `clasp push` し直す必要はない。デプロイは版を指すため。）
 
-### 3-2. Web（GitHub Pages）を戻す
+### 3-2. 作業ツリーでロールバックの変更を作る
 
-main に「年賀状機能の取り消し ＋ DB版2維持の3か所」を載せて push する。
+main（年賀状ありのまま）は触らず、別の作業ツリー（`<WT>` = 空のフォルダ）で作る。以降、年賀状ありの main のフォルダを `<MAIN>` と書く。
 
 ```
+cd <MAIN>
 git checkout main
 git pull
-git checkout -b hotfix/rollback-atena-csv
-git revert -m 1 7eb6e07            # 年賀状機能を取り消す（エディタが開いたら保存して閉じる）
+git worktree add -b hotfix/rollback-atena-csv <WT> main
+cd <WT>
+git revert -m 1 7eb6e07 --no-edit    # 年賀状機能を取り消す
 git apply docs/rollback-atena-csv-db-v2.patch
 git add -A
 git commit -m "rollback: 年賀状機能を取り消し（端末内DB版2は維持）"
-# 手順3-3の確認をしてから
-git checkout main
-git merge --no-ff hotfix/rollback-atena-csv
-git push origin main
 ```
 
-- `git apply` の対象は `index.html` のみ。revert 後の `index.html` に対して行番号がずれず当たることを確認済み（失敗したら `git apply --ignore-whitespace docs/rollback-atena-csv-db-v2.patch` を試す。CRLF 化したパッチでも当たることは確認済み。それでも駄目なら、パッチ内の3か所を手で当てる）。
-- 確認済み: この手順の結果は `rollback/atena-csv` と**ツリーが完全に同一**。
-- `tests/e2e/atena_*.spec.js` などの年賀状用テストも revert で消える。
+- `git apply` の対象は `index.html` のみ。revert 後の `index.html` に行番号がずれず当たることを確認済み（失敗したら `git apply --ignore-whitespace docs/rollback-atena-csv-db-v2.patch` を試す。CRLF 化したパッチでも当たることは確認済み。それでも駄目なら、パッチ内の3か所を手で当てる）。
+- 確認済み: この手順の結果、アプリ本体（`index.html` `atena-core.js` `lf-core.js` `sw.js` `src\`）は `rollback/atena-csv` と**完全に一致**する。
+- `tests/e2e/atena_*.spec.js` などの年賀状用テストは revert で消える。`rollback_db_v2.spec.js` と `docs/rollback-atena-csv*` は残る。
 
 ### 3-3. push 前の確認
 
+作業ツリーには `tests/node_modules`（git 管理外）が無いので、`<MAIN>` のものを `NODE_PATH` で借りる。
+
+**(a) 作業ツリー側のテスト**（PowerShell は `$env:NODE_PATH="<MAIN>\tests\node_modules"`、Git Bash は `NODE_PATH=<MAIN>/tests/node_modules`）:
 ```
-cd tests
+cd <WT>/tests
 node syntax_check.js
-node e2e/rollback_db_v2.spec.js <この手順で作った作業ツリーのパス>   # ALL PASS になること
 node lf_core_test.js
 node e2e/outbox.spec.js
 ```
-`rollback_db_v2.spec.js` は「新コードで版2・未送信キュー・atena を作る → 旧コード側に切り替えて開き直す」検証。旧コードの作業ツリーを用意するには:
+
+**(b) ロールバック検証**は、**年賀状ありのコード（`<MAIN>`）側で**実行し、引数に作業ツリーを渡す。
+`<WT>` 側で実行してはいけない（新コード側の画面が無く、最初の確認で失敗する）。
 ```
-git worktree add --detach <空のフォルダ> hotfix/rollback-atena-csv
+cd <MAIN>/tests
+node e2e/rollback_db_v2.spec.js <WT>      # ALL PASS になること
+```
+これは「年賀状ありのコードで版2のDB・未送信キュー・atena を作る → 配信を `<WT>` に切り替えて開き直す」検証。
+
+すべて合格したら main に取り込んで push し、作業ツリーを片付ける。
+```
+cd <MAIN>
+git merge --no-ff hotfix/rollback-atena-csv
+git push origin main
+git worktree remove <WT>
 ```
 
 ### 3-4. 反映の確認
