@@ -11,6 +11,7 @@
   LF.SNS_PLATFORM_COL = { facebook: 'facebookUrl', instagram: 'instagramUrl', linkedin: 'linkedinUrl', x: 'xUrl', youtube: 'youtubeUrl', other: 'otherSnsUrl' };
   LF.FOLLOW_TAG = '要フォロー';
   LF.NICKNAME_MAX = 50;
+  LF.BULK_TAGS_MAX = 100;
   var SNS_DOMAIN_RULES = {
     facebook: /(^|\.)facebook\.com$|(^|\.)fb\.com$/i,
     instagram: /(^|\.)instagram\.com$/i,
@@ -82,6 +83,18 @@
   function normalizeTags(v) {
     var seen = {}, out = [];
     parseTags(v).forEach(function (t) { if (!seen[t]) { seen[t] = true; out.push(t); } });
+    return out;
+  }
+  // bulkTags の一括タグ: 配列でもカンマ区切りでも、カンマで分けて trim・空除去・重複除去した配列にする（サーバーの bulkTagsList_ と同じ）
+  function bulkTagList(v) { return normalizeTags(Array.isArray(v) ? v.join(',') : v); }
+  // 集合演算: 既存タグの順を保ち、remove は所持分だけ削除、add は未所持だけ末尾に追加。add と remove に同じタグがあれば残す。再適用しても結果は同じ
+  function bulkTagsApply(cur, add, remove) {
+    var a = {}, rm = {}, have = {};
+    add.forEach(function (t) { a[t] = true; });
+    remove.forEach(function (t) { rm[t] = true; });
+    var out = cur.filter(function (t) { return !rm[t] || a[t]; });
+    out.forEach(function (t) { have[t] = true; });
+    add.forEach(function (t) { if (!have[t]) { have[t] = true; out.push(t); } });
     return out;
   }
   function digits(v) { return str(v).replace(/\D/g, ''); }
@@ -411,6 +424,12 @@
     if (action === 'deleteCards' || action === 'restoreCards') {
       return Array.isArray(body.ids) && body.ids.length ? null : 'missing_ids';
     }
+    if (action === 'bulkTags') {
+      if (!Array.isArray(body.ids) || !body.ids.length) return 'missing_ids';
+      if (body.ids.length > LF.BULK_TAGS_MAX) return 'too_many';
+      if (!bulkTagList(body.add).length && !bulkTagList(body.remove).length) return 'no_tags';
+      return null;
+    }
     return null;
   }
   // updateHistory の fields の検証・正規化（サーバーの updateHistory_ と同じ規則）。{error} か {upd}
@@ -546,6 +565,21 @@
         touch(r);
       });
       return { ids: changed, counts: counts, label: formatContactLabel(dev, diso) };
+    }
+    if (action === 'bulkTags') {
+      var badd = bulkTagList(body.add), brm = bulkTagList(body.remove);
+      var bseen = {}, bn = 0, bchanged = 0, bskipped = 0;
+      (Array.isArray(body.ids) ? body.ids : []).forEach(function (x) {
+        var bid = str(x).trim();
+        if (!bid || bseen[bid]) return;
+        bseen[bid] = true; bn++;
+        var r = one(bid);
+        if (!r) { bskipped++; return; }
+        var cur = normalizeTags(r.crm.tags), nxt = bulkTagsApply(cur, badd, brm);
+        if (nxt.join(',') === cur.join(',')) return;
+        r.crm.tags = nxt; bchanged++; touch(r);
+      });
+      return { ids: changed, counts: { requested: bn, changed: bchanged, skipped: bskipped } };
     }
     if (action === 'deleteCards' || action === 'restoreCards') {
       var del = action === 'deleteCards';

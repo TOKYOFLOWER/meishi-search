@@ -75,7 +75,7 @@ function createGasEnv(data, opts) {
   var DriveApp = { getFileById: function (id) { return { setTrashed: function () { trashed.push(id); } }; } };
   var src = fs.readFileSync(path.join(__dirname, '..', 'src', 'Code.js'), 'utf8');
   var api = new Function('SpreadsheetApp', 'Utilities', 'Logger', 'LockService', 'PropertiesService', 'CacheService', 'DriveApp', 'UrlFetchApp', 'ContentService', 'ScriptApp',
-    src + '\nreturn { computeStats_, getNewCards_, getFilters, getTags_, getEventNames_, getPerson_, searchCards, searchText_, sync_, savePersonToSheet_, bulkContactPreview_, resolveBulkTargets_, snsSearchLinks_, route_, runWithOpId_, updateHistory_, updateExchange_, ensureHistoryIds_, migrateHistoryIds, addContactToSheet_, bulkContactApply_, testEditExchangeHistory, qrNormalizeUrl_, qrClassifyUrl_, qrParsePayload_, qrMergeContactLinks_, qrMergeQrIntoCard_ };');
+    src + '\nreturn { computeStats_, getNewCards_, getFilters, getTags_, getEventNames_, getPerson_, searchCards, searchText_, sync_, savePersonToSheet_, bulkContactPreview_, resolveBulkTargets_, snsSearchLinks_, route_, runWithOpId_, updateHistory_, updateExchange_, ensureHistoryIds_, migrateHistoryIds, addContactToSheet_, bulkContactApply_, bulkTags_, OP_ACTIONS, testEditExchangeHistory, qrNormalizeUrl_, qrClassifyUrl_, qrParsePayload_, qrMergeContactLinks_, qrMergeQrIntoCard_ };');
   var g = api(SpreadsheetApp, Utilities, Logger, LockService, PropertiesService, CacheService, DriveApp, {}, {}, {});
   return { g: g, sheets: sheets, props: props, created: created, trashed: trashed };
 }

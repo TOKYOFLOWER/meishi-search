@@ -380,6 +380,8 @@
   #eightSelBar button{font-size:12.5px; padding:9px 10px; border-radius:10px; border:1px solid var(--line); background:#fff; color:var(--ink);}
   #eightSelBar button.danger{background:#c0262d; color:#fff; border-color:#c0262d; font-weight:700;}
   #eightSelBar button:disabled{opacity:.45;}
+  #eightSelBar .selnengaWrap{font-size:12.5px; display:inline-flex; align-items:center; gap:4px;}
+  #eightSelBar #eightNengaYear{width:4.2em; font-size:14px; padding:7px 6px; border:1px solid var(--line); border-radius:8px; text-align:center;}
   .selhint{width:100%; font-size:12px; color:#c0262d; padding-left:4px;}
   .selhint:empty{display:none;}
   .deletebox{padding:28px 16px 48px; background:var(--paper);}
@@ -735,6 +737,9 @@
   <span class="selcount" id="eightSelCount">0件選択中</span>
   <button type="button" id="eightSelAll">表示中を全選択</button>
   <button type="button" id="eightSelClear">解除</button>
+  <span class="selnengaWrap">年賀状<input type="text" id="eightNengaYear" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" value="2027" aria-label="年賀状タグの年"></span>
+  <button type="button" id="eightNengaAdd" disabled>年賀状タグ付け</button>
+  <button type="button" id="eightNengaDel" disabled>年賀状タグ解除</button>
   <button type="button" class="danger" id="eightSelDelete" disabled>削除</button>
   <span class="selhint" id="eightSelHint"></span>
 </div>
@@ -852,6 +857,7 @@
     stats: '読み込み中…',
     filters: '読み込み中…',
     cardImage: '画像を取得中…',
+    bulkTags: '保存中…',
     deleteCards: '削除しています…',
     restoreCards: '復元しています…',
     purgeCards: '完全に削除しています…',
@@ -2534,6 +2540,19 @@
       if(action==='listDelta' && body.sinceVersion===mockVersion) return {ok:true, data:{ changed:false, version:mockVersion }};
       return {ok:true, data:{ changed:true, items:mockItems, deletedIds:mockDeleted, version:mockVersion }};
     }
+    if(action==='bulkTags'){
+      var mbAdd = body.add || [], mbRm = body.remove || [], mbCh = 0, mbSk = 0;
+      (body.ids||[]).forEach(function(id){
+        var mp = findMockPerson(id);
+        if(!mp || MOCK_TRASH[id]){ mbSk++; return; }
+        var cur = (mp.crm.tags || []).slice();
+        var nxt = cur.filter(function(t){ return mbRm.indexOf(t) < 0 || mbAdd.indexOf(t) >= 0; });
+        mbAdd.forEach(function(t){ if(nxt.indexOf(t) < 0) nxt.push(t); });
+        if(nxt.join(',') !== cur.join(',')){ mp.crm.tags = nxt; mbCh++; }
+      });
+      if(mbCh) MOCK_VER++;
+      return {ok:true, data:{ requested:(body.ids||[]).length, changed:mbCh, skipped:mbSk, updatedAt:todayStr()+' 12:00:00' }};
+    }
     if(action==='deleteCards' || action==='restoreCards'){
       var mCnt = 0;
       (body.ids||[]).forEach(function(id){
@@ -2959,6 +2978,23 @@
       showUndoToast_(res);
     });
   });
+  // 選択した名刺に「年賀状YYYY」タグを一括で追加・解除する（既存タグは触らない・二重に付けない）。100件ごとに1操作（lfWrite）
+  function eightNengaTag_(adding){
+    var yr = EL('eightNengaYear').value.replace(/[０-９]/g, function(c){ return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).trim();
+    if(!/^\d{4}$/.test(yr)){ toast('年は4桁の数字で入力してください'); return; }
+    var ids = eightSelIds_();
+    if(!ids.length) return;
+    var tag = '年賀状' + yr, changed = 0;
+    for(var i = 0; i < ids.length; i += LFCore.BULK_TAGS_MAX){
+      var part = ids.slice(i, i + LFCore.BULK_TAGS_MAX);
+      var body = adding ? { ids:part, add:[tag], remove:[] } : { ids:part, add:[], remove:[tag] };
+      if(!lfWrite('bulkTags', body, '「' + tag + '」' + (adding ? '付け' : '解除') + '（' + part.length + '件）')) return;
+      changed += (LF.lastOp && LF.lastOp.counts ? LF.lastOp.counts.changed : 0);
+    }
+    toast('「' + tag + '」を' + (adding ? '付けました' : '解除しました') + '（' + changed + '件変更・選択' + ids.length + '件）');
+  }
+  EL('eightNengaAdd').addEventListener('click', function(){ eightNengaTag_(true); });
+  EL('eightNengaDel').addEventListener('click', function(){ eightNengaTag_(false); });
   // 画面遷移で一覧(ホーム)を離れたら選択モードを抜ける
   function eightLeaveHome_(){ if(eightSelectMode) eightSetSelectMode_(false); }
 
@@ -2969,6 +3005,7 @@
     var msg = on ? '' : 'オンライン時に操作してください';
     // 削除は端末内で即時反映する（オフラインでも可）。ゴミ箱の操作だけオンライン必須
     var del = EL('eightSelDelete'); if(del) del.disabled = eightSelIds_().length === 0;
+    ['eightNengaAdd', 'eightNengaDel'].forEach(function(bid){ var nb = EL(bid); if(nb) nb.disabled = eightSelIds_().length === 0; });
     EL('eightSelHint').textContent = '';
     EL('personDeleteBtn').disabled = false;
     EL('personDeleteHint').textContent = '';
@@ -3270,7 +3307,7 @@
     bad_date:'日付を確認してください', bad_event:'イベント名を入力してください', too_long:'入力が長すぎます（ニックネーム50・イベント名100・メモ2000文字まで）',
     history_not_found:'他の端末で変更された可能性があります。同期後にもう一度編集してください', no_fields:'変更する項目がありません', missing_id:'対象がありません',
     bad_url:'https:// から始まる URL を入力してください', bad_domain:'このSNSのドメインではありません', bad_platform:'SNSの種類を確認してください',
-    missing_ids:'対象がありません'
+    missing_ids:'対象がありません', too_many:'一度に処理できるのは100件までです', no_tags:'タグを指定してください'
   };
 
   // ---- meishi2 ----
@@ -3506,7 +3543,7 @@
   // lfWrite は端末内へ即時反映して outbox に積むところまでを同期で行い、送信は lfKick_ が裏で順に行う（同時に1件・同じ名刺の順序を守る）。
   // LF.pending[id] = outbox に載っている操作の件数（その名刺は sync で上書きしない）。
   LF.outbox = []; LF.sending = false; LF.backoffScale = 1; LF.kickTimer = null; LF.outboxSeq = 1;
-  var LF_REJECT = ['not_found', 'deleted', 'missing_id', 'missing_ids', 'bad_date', 'bad_event', 'bad_platform', 'bad_url', 'bad_domain', 'too_long', 'missing_required', 'unknown_action', 'history_not_found', 'no_fields'];
+  var LF_REJECT = ['not_found', 'deleted', 'missing_id', 'missing_ids', 'bad_date', 'bad_event', 'bad_platform', 'bad_url', 'bad_domain', 'too_long', 'missing_required', 'unknown_action', 'history_not_found', 'no_fields', 'too_many', 'no_tags'];
   var LF_MAX_ATTEMPTS = 5;
   function lfOutboxCount_(){ return LF.outbox.length; }
   try { Object.defineProperty(PERF, 'outbox', { get: lfOutboxCount_, enumerable: true }); } catch(e){}
