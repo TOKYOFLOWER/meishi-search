@@ -26,9 +26,10 @@ function check(name, ok, detail) { nChecks++; if (!ok) fails++; console.log((ok 
     await waitFor(function () { return ev(function () { return document.querySelectorAll('#eightList .erow').length > 0 && LF.ready; }); }, 30000, '一覧');
     var tagCount = function (t) { return ev(function (t) { return Object.keys(LF.recs).filter(function (k) { return LF.recs[k].crm.tags.indexOf(t) >= 0; }).length; }, t); };
     await ev(function () { document.getElementById('eightSelBtn').click(); });
-    check('選択モード: バーに年賀状の年入力（初期値2027）とボタンが出る・選択0件ではボタン無効', await ev(function () {
-      return !document.getElementById('eightSelBar').hidden && document.getElementById('eightNengaYear').value === '2027' &&
-        document.getElementById('eightNengaAdd').disabled && document.getElementById('eightNengaDel').disabled; }), '');
+    var Y = new Date().getFullYear() + 1, TAG = '年賀状' + Y, TAG2 = '年賀状' + (Y + 1); // 初期値は今日の年+1
+    check('選択モード: バーに年賀状の年入力（初期値' + Y + '）とボタンが出る・選択0件ではボタン無効', await ev(function (y) {
+      return !document.getElementById('eightSelBar').hidden && document.getElementById('eightNengaYear').value === y &&
+        document.getElementById('eightNengaAdd').disabled && document.getElementById('eightNengaDel').disabled; }, String(Y)), '');
     await ev(function () { document.getElementById('eightSelAll').click(); });
     var cnt = await ev(function () { return document.getElementById('eightSelCount').textContent; });
     check('「表示中を全選択」で件数が出る: ' + cnt, /^\d+件選択中$/.test(cnt) && parseInt(cnt, 10) > 0, cnt);
@@ -36,20 +37,20 @@ function check(name, ok, detail) { nChecks++; if (!ok) fails++; console.log((ok 
     check('選択後はボタンが有効', await ev(function () { return !document.getElementById('eightNengaAdd').disabled; }), '');
     await ev(function () { document.getElementById('eightNengaAdd').click(); });
     await waitFor(function () { return ev(function () { return LF.outbox.length === 0; }); }, 20000, '送信完了');
-    var withTag = await tagCount('年賀状2027');
-    check('タグ付け: 選択した ' + nSel + ' 件に「年賀状2027」が付く', withTag === nSel, withTag);
+    var withTag = await tagCount(TAG);
+    check('タグ付け: 選択した ' + nSel + ' 件に「' + TAG + '」が付く', withTag === nSel, withTag);
     check('サーバー(モック)にも反映・bulkTags は 1 件 1 操作ではなく 100 件単位', mock.st.applied.filter(function (x) { return x.action === 'bulkTags'; }).length === Math.ceil(nSel / 100) && mock.st.applied.every(function (x) { return x.action !== 'bulkTags' || x.body.ids.length <= 100; }), mock.st.applied.length);
     await ev(function () { document.getElementById('eightNengaAdd').click(); });
     await sleep(300);
-    check('同じ選択でもう一度付けても二重にならず送信もしない', (await tagCount('年賀状2027')) === nSel && (await ev(function () { return LF.outbox.length; })) === 0, '');
-    await ev(function () { document.getElementById('eightNengaYear').value = '2028'; document.getElementById('eightNengaAdd').click(); });
+    check('同じ選択でもう一度付けても二重にならず送信もしない', (await tagCount(TAG)) === nSel && (await ev(function () { return LF.outbox.length; })) === 0, '');
+    await ev(function (y) { document.getElementById('eightNengaYear').value = y; document.getElementById('eightNengaAdd').click(); }, String(Y + 1));
     await waitFor(function () { return ev(function () { return LF.outbox.length === 0; }); }, 20000, '送信完了2');
-    check('年を変えると別タグ「年賀状2028」が付き、2027 は残る', (await tagCount('年賀状2028')) === nSel && (await tagCount('年賀状2027')) === nSel, '');
+    check('年を変えると別タグ「' + TAG2 + '」が付き、' + Y + ' は残る', (await tagCount(TAG2)) === nSel && (await tagCount(TAG)) === nSel, '');
     await ev(function () { document.getElementById('eightNengaYear').value = 'abc'; document.getElementById('eightNengaAdd').click(); });
     check('年が4桁数字でなければ送らない', await ev(function () { return LF.outbox.length === 0 && Object.keys(LF.recs).every(function (k) { return LF.recs[k].crm.tags.indexOf('年賀状abc') < 0; }); }), '');
-    await ev(function () { document.getElementById('eightNengaYear').value = '2027'; document.getElementById('eightNengaDel').click(); });
+    await ev(function (y) { document.getElementById('eightNengaYear').value = y; document.getElementById('eightNengaDel').click(); }, String(Y));
     await waitFor(function () { return ev(function () { return LF.outbox.length === 0; }); }, 20000, '送信完了3');
-    check('解除: 「年賀状2027」だけ外れ「年賀状2028」は残る', (await tagCount('年賀状2027')) === 0 && (await tagCount('年賀状2028')) === nSel, '');
+    check('解除: 「' + TAG + '」だけ外れ「' + TAG2 + '」は残る', (await tagCount(TAG)) === 0 && (await tagCount(TAG2)) === nSel, '');
     check('コンソールエラー 0 件', errors.length === 0, errors.join(' | '));
     await context.close();
   } catch (e) {

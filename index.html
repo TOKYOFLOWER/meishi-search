@@ -744,7 +744,7 @@
   <!-- 年賀状 宛名CSV（プリントパック atena.csv 形式）。修正・除外は端末内(IndexedDB atena)だけに保存し、名刺DBには書き戻さない -->
   <section data-view="atena" id="view-atena" hidden>
     <div class="sc-note">「年賀状YYYY」タグの付いた名刺から、プリントパックの宛名印刷用CSVを作ります。修正・除外はこの端末の中だけに保存され、名刺DB（スプレッドシート）は変更されません。</div>
-    <div class="at-top"><span>年賀状</span><input type="text" id="atYear" inputmode="numeric" maxlength="4" value="2027" aria-label="年賀状タグの年"><span class="at-tagname" id="atTagName"></span></div>
+    <div class="at-top"><span>年賀状</span><input type="text" id="atYear" inputmode="numeric" maxlength="4" aria-label="年賀状タグの年"><span class="at-tagname" id="atTagName"></span></div>
     <div class="at-sum">
       <div>出力OK<b id="atCntOk">0</b></div><div>要確認<b id="atCntReview">0</b></div><div>除外<b id="atCntEx">0</b></div>
     </div>
@@ -752,6 +752,7 @@
     <div class="at-out">
       <button type="button" class="primary" id="atOutAll">OK分だけ出力</button>
       <button type="button" id="atOutTest">先頭1件だけテスト出力</button>
+      <button type="button" id="atOutDaicho">台帳用CSVを出力</button>
       <div class="at-outmsg" id="atOutMsg" hidden></div>
       <div class="at-hint">住所・会社名などの長さの警告は、プリントパックの公式上限ではなく目安です。出力は端末に直接保存され、サーバーには送信されません。</div>
     </div>
@@ -794,7 +795,7 @@
   <span class="selcount" id="eightSelCount">0件選択中</span>
   <button type="button" id="eightSelAll">表示中を全選択</button>
   <button type="button" id="eightSelClear">解除</button>
-  <span class="selnengaWrap">年賀状<input type="text" id="eightNengaYear" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" value="2027" aria-label="年賀状タグの年"></span>
+  <span class="selnengaWrap">年賀状<input type="text" id="eightNengaYear" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" aria-label="年賀状タグの年"></span>
   <button type="button" id="eightNengaAdd" disabled>年賀状タグ付け</button>
   <button type="button" id="eightNengaDel" disabled>年賀状タグ解除</button>
   <button type="button" class="danger" id="eightSelDelete" disabled>削除</button>
@@ -3053,6 +3054,7 @@
     }
     toast('「' + tag + '」を' + (adding ? '付けました' : '解除しました') + '（' + changed + '件変更・選択' + ids.length + '件）');
   }
+  EL('eightNengaYear').value = String(new Date().getFullYear() + 1); // 年賀状の年の初期値は翌年
   EL('eightNengaAdd').addEventListener('click', function(){ eightNengaTag_(true); });
   EL('eightNengaDel').addEventListener('click', function(){ eightNengaTag_(false); });
   // 画面遷移で一覧(ホーム)を離れたら選択モードを抜ける
@@ -4528,11 +4530,12 @@
   // 対象: 端末内の名刺のうち「年賀状YYYY」タグ付き。変換・検証は atena-core.js(AtenaCore)。
   // 修正・除外・重複の選択は IndexedDB 'atena'（{id, edits, excluded, keepChoice}）にだけ保存し、名刺DB(API)には一切書き込まない。
   // 既存リストの内容は変数(ATS.existing)にだけ持ち、保存も送信もしない（画面を離れると破棄）。
-  var ATS = { year:'2027', items:[], mourning:[], store:{}, groups:[], open:{}, forced:{}, existing:null, timers:{}, bound:false, token:0 };
+  var ATS = { year:String(new Date().getFullYear() + 1), items:[], mourning:[], store:{}, groups:[], open:{}, forced:{}, existing:null, timers:{}, bound:false, token:0 };
   var AT_MAIN = ['郵便番号','住所１','住所２','住所３','会社名','部署１','役職名１','姓１','名１','敬称１'];
   var AT_REASON = {
     'postal-invalid':'郵便番号が7桁の数字になりません', 'address-empty':'住所がありません', 'address-no-pref':'住所が都道府県から始まっていません',
     'address-no-number':'番地（数字）が見つかりません', 'address-ambiguous':'住所の分け方に確信が持てません', 'address-mismatch':'住所の分割結果が元の住所と一致しません',
+    'address-line2-empty':'住所３があるのに住所２が空です（プリントパックでエラーになります）',
     'name-split-ambiguous':'姓と名の区切りが不明です', 'no-name-no-company':'氏名も会社名もありません', 'duplicate':'重複の可能性があります（残す方を選んでください）'
   };
   function atReasonJa(r){
@@ -4542,6 +4545,7 @@
     return r;
   }
   function atWarnJa(w){
+    if(w === 'kana:住所３') return '「住所３」に長い英字があります。カタカナ表記を検討してください';
     var m = w.match(/^long:(.+):(\d+)>(\d+)$/);
     return m ? '「'+m[1]+'」が長めです（'+m[2]+'文字／目安'+m[3]+'文字。公式上限ではなく目安）' : w;
   }
@@ -4580,17 +4584,19 @@
   function atSt(id){ if(!ATS.store[id]) ATS.store[id] = { id:id, edits:{}, excluded:false }; return ATS.store[id]; }
 
   // ---- 計算 ----
+  // 編集の基準は組み替え・置換前の値(base.src)。保存済み edits の列の意味をそろえる（src が無いのは新旧の版が混在したときだけ）
+  function atSrc(it){ return it.base.src || it.base.row; }
   function atEval(it){
     var st = ATS.store[it.id] || {}, edits = st.edits || {}, keys = Object.keys(edits);
     var res;
     if(keys.length){
       var row = {};
-      AC_HEADER().forEach(function(h){ row[h] = (h in edits) ? edits[h] : it.base.row[h]; });
+      AC_HEADER().forEach(function(h){ row[h] = (h in edits) ? edits[h] : atSrc(it)[h]; });
       res = AtenaCore.checkRow(row);
       var addrEdited = keys.some(function(k){ return k === '住所１' || k === '住所２' || k === '住所３'; });
       if(!addrEdited){ it.base.reasons.forEach(function(r){ if(/^address-/.test(r) && res.reasons.indexOf(r) < 0){ res.reasons.push(r); res.status = 'review'; } }); }
     } else {
-      res = { row:it.base.row, status:it.base.status, reasons:it.base.reasons.slice(), warnings:it.base.warnings.slice(), changes:it.base.changes.slice() };
+      res = { row:it.base.row, src:it.base.src, status:it.base.status, reasons:it.base.reasons.slice(), warnings:it.base.warnings.slice(), changes:it.base.changes.slice() };
     }
     (ATS.forced[it.id] || []).forEach(function(c){ var r = 'unencodable:'+c; if(res.reasons.indexOf(r) < 0){ res.reasons.push(r); res.status = 'review'; } });
     it.res = res; it.excluded = !!st.excluded;
@@ -4626,7 +4632,10 @@
     var label = k === 'ex' ? '除外' : (k === 'ok' ? '出力OK' : '要確認');
     var nm = (r['姓１']+' '+r['名１']).trim() + (r['敬称１'] ? ' '+r['敬称１'] : '');
     var h = '<span class="at-st '+k+'">'+label+'</span><span class="at-nm">'+esc(nm || '（氏名なし）')+'</span>';
-    h += '<div class="at-ln">〒'+esc(r['郵便番号'])+'　'+esc(r['住所１']+r['住所２']+(r['住所３'] ? ' '+r['住所３'] : ''))+'</div>';
+    var line1 = r['住所１']+r['住所２'];
+    h += '<div class="at-ln">〒'+esc(r['郵便番号'])+'</div>';
+    h += '<div class="at-ln">1行目: '+esc(line1)+'（'+Array.from(line1).length+'文字）</div>';
+    h += '<div class="at-ln">2行目: '+esc(r['住所３'] || '（なし）')+'</div>';
     var co = [r['会社名'], r['部署１'], r['役職名１']].filter(Boolean).join('　');
     if(co) h += '<div class="at-ln">'+esc(co)+'</div>';
     if(it.res.reasons.length && k !== 'ex') h += '<div class="at-why">'+it.res.reasons.map(function(x){ return '要確認: '+esc(atReasonJa(x)); }).join('<br>')+'</div>';
@@ -4641,9 +4650,9 @@
       + (edited ? '<button type="button" data-act="reset">修正を元に戻す</button>' : '');
   }
   function atEditHtml(it){
-    // 入力欄には「修正済みの値(変換前の入力)」を出す: 修正があればその値、なければ変換済みの値
+    // 入力欄には「修正済みの値(変換前の入力)」を出す: 修正があればその値、なければ組み替え・置換前の値(base.src)
     var edits = (ATS.store[it.id] && ATS.store[it.id].edits) || {};
-    var f = function(col){ var v = (col in edits) ? edits[col] : it.res.row[col]; return '<div class="sc-f"><label>'+esc(col)+'</label><input type="text" data-col="'+esc(col)+'" value="'+esc(v)+'" autocomplete="off"></div>'; };
+    var f = function(col){ var v = (col in edits) ? edits[col] : atSrc(it)[col]; return '<div class="sc-f"><label>'+esc(col)+'</label><input type="text" data-col="'+esc(col)+'" value="'+esc(v)+'" autocomplete="off"></div>'; };
     var h = AT_MAIN.map(f).join('');
     var more = AtenaCore.HEADER.filter(function(c){ return AT_MAIN.indexOf(c) < 0; });
     h += '<details><summary>連名（2〜6人目）の欄（通常は空のまま）</summary>'+more.map(f).join('')+'</details>';
@@ -4658,6 +4667,7 @@
     var c = atCounts();
     EL('atCntOk').textContent = c.ok; EL('atCntReview').textContent = c.review; EL('atCntEx').textContent = c.ex;
     EL('atOutAll').disabled = c.ok === 0; EL('atOutTest').disabled = c.ok === 0;
+    EL('atOutDaicho').disabled = c.ok + c.review === 0;
     EL('atTagName').textContent = 'タグ: '+atTag();
     var mb = EL('atMourn');
     if(ATS.mourning.length){
@@ -4674,7 +4684,7 @@
       var rows = g.ids.map(function(id){
         var it = ATS.items.filter(function(x){ return x.id === id; })[0]; if(!it) return '';
         var r = it.res.row;
-        return '<label><input type="radio" name="atdup'+gi+'" data-gi="'+gi+'" value="'+esc(id)+'"'+(cur === id ? ' checked' : '')+'><span>'+esc((r['姓１']+' '+r['名１']).trim()+'　'+r['会社名']+'　〒'+r['郵便番号']+' '+r['住所１']+r['住所２'])+'</span></label>';
+        return '<label><input type="radio" name="atdup'+gi+'" data-gi="'+gi+'" value="'+esc(id)+'"'+(cur === id ? ' checked' : '')+'><span>'+esc((r['姓１']+' '+r['名１']).trim()+'　'+r['会社名']+'　〒'+r['郵便番号']+' '+r['住所１']+r['住所２']+(r['住所３'] ? ' '+r['住所３'] : ''))+'</span></label>';
       }).join('');
       return '<div class="at-dup"><div class="at-duph">重複候補（'+byJa+'が一致）— 残す方を選んでください</div>'+rows
         + '<label><input type="radio" name="atdup'+gi+'" data-gi="'+gi+'" value="__all"'+(all ? ' checked' : '')+'><span>全部残す</span></label></div>';
@@ -4705,7 +4715,7 @@
     var inp = e.target; var col = inp.getAttribute && inp.getAttribute('data-col'); if(!col) return;
     var el = inp.closest('.at-item'), id = el.getAttribute('data-id'), it = atFind(id); if(!it) return;
     var st = atSt(id);
-    if(inp.value === it.base.row[col]) delete st.edits[col]; else st.edits[col] = inp.value;
+    if(inp.value === atSrc(it)[col]) delete st.edits[col]; else st.edits[col] = inp.value;
     delete ATS.forced[id];
     atSave(id);
     atEvalAll();
@@ -4760,6 +4770,19 @@
       + (!testOnly && ATS.items.length > target.length ? '（要確認・除外の '+(ATS.items.length-target.length)+'件 は含まれていません）' : '');
   }
 
+  // 台帳用CSV: 除外以外（出力OK と要確認）を出す。備考は要確認の理由だけ
+  function atOutputDaicho(){
+    if(!AtenaCore.buildDaichoCsv){ toast('新しい版を反映するため、ページを再読み込みしてください'); return; }
+    var target = ATS.items.filter(function(it){ return !it.excluded; });
+    if(!target.length){ toast('出力できる宛名がありません'); return; }
+    var f = AtenaCore.buildDaichoCsv(target.map(function(it){
+      return { id:it.id, src:it.res.src, status:it.res.status, note:it.res.reasons.map(atReasonJa).join('；') };
+    }), new Date());
+    atSaveBlob(f.name, f.bytes);
+    var m = EL('atOutMsg'); m.hidden = false;
+    m.textContent = '台帳用CSV: '+f.count+'件を '+f.name+' として端末に保存しました（要確認を含み、除外は含みません）。';
+  }
+
   // ---- 既存リスト照合（変数のみ。保存・送信しない）----
   function atDropExisting(){
     ATS.existing = null;
@@ -4810,7 +4833,7 @@
     order.forEach(function(id){
       var it = atFind(id); if(!it) return;
       var r = it.res.row;
-      h += '<div class="at-mrow"><label><input type="checkbox" data-mid="'+esc(id)+'"'+(it.excluded ? ' checked' : '')+'><span><b>'+esc((r['姓１']+' '+r['名１']).trim() || r['会社名'])+'</b>　〒'+esc(r['郵便番号'])+'　除外する</span></label>';
+      h += '<div class="at-mrow"><label><input type="checkbox" data-mid="'+esc(id)+'"'+(it.excluded ? ' checked' : '')+'><span><b>'+esc(r['姓１'] === 'ご担当' ? r['会社名'] : ((r['姓１']+' '+r['名１']).trim() || r['会社名']))+'</b>　〒'+esc(r['郵便番号'])+'　除外する</span></label>';
       by[id].slice(0, 3).forEach(function(m){
         var er = ex.rows[m.existingIndex];
         h += '<div class="at-msub">既存リスト '+(m.existingIndex+2)+'行目: '+esc([cell(er, ex.cols.name), cell(er, ex.cols.company), cell(er, ex.cols.postal)].filter(Boolean).join('　'))+'（'+(m.by === 'name+postal' ? '氏名＋郵便番号' : '氏名＋会社名')+'が一致）</div>';
@@ -4834,6 +4857,7 @@
     EL('atFile').addEventListener('change', atOnFile);
     EL('atOutAll').onclick = function(){ atOutput(false); };
     EL('atOutTest').onclick = function(){ atOutput(true); };
+    EL('atOutDaicho').onclick = atOutputDaicho;
     EL('atYear').addEventListener('change', function(){
       var v = EL('atYear').value.trim().replace(/[０-９]/g, function(c){ return String.fromCharCode(c.charCodeAt(0)-0xFEE0); });
       if(!/^\d{4}$/.test(v)){ toast('年は4桁の数字で入力してください'); EL('atYear').value = ATS.year; return; }
