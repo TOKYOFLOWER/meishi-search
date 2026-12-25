@@ -197,6 +197,8 @@
       var town = row['住所１'].slice(pref.length).replace(/^[\s\u3000]+/, '');
       if (town) { row['住所３'] = row['住所２']; row['住所２'] = town; row['住所１'] = pref; }
     }
+    // 敬称以外の列に手入力された「御中」は自動では直さず要確認にする
+    if (AC.HEADER.some(function (h) { return !/^住所/.test(h) && row[h].indexOf('御中') >= 0; }) && reasons.indexOf('onchu-remains') < 0) reasons.push('onchu-remains');
     if (row['住所３'] && !row['住所２'] && reasons.indexOf('address-line2-empty') < 0) reasons.push('address-line2-empty');
     if (/[A-Za-z]{10,}/.test(row['住所３'])) warnings.push('kana:住所３');
     var map = cp932Map || getCp932Map();
@@ -351,10 +353,10 @@
 
   // ---------- 台帳用CSV（UTF-8 BOM付き・CRLF） ----------
   AC.DAICHO_HEADER = 'ID,区分,状態,会社名,部署,役職,姓,名,敬称,連名,連名敬称,郵便番号,住所,建物名,印刷用建物名,2027送付,2027受取,2028送付予定,喪中年,データ元,freee取引先ID,名刺ID,住所確認日,備考'.split(',');
-  // 画面で手入力した3分割（住所１=都道府県、住所２=町名まで、住所３=番地だけ）は建物名ではない
+  // 画面で手入力した3分割（住所１=都道府県から、住所２=町名まで、住所３=番地だけ）は建物名ではない
   function isManualSplit(a1, a2, a3) {
     a1 = stripWs(a1);
-    return !!a1 && findPref(a1) === a1 && !/([0-9０-９]|丁目|番地|号)$/.test(stripWs(a2)) &&
+    return !!findPref(a1) && !/([0-9０-９]|丁目|番地|番|号)$/.test(stripWs(a2)) &&
       /^[0-9０-９〇一二三四五六七八九十丁目番地号の\-－]+$/.test(stripWs(a3));
   }
   function daichoRow(e) {
