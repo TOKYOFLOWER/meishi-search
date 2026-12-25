@@ -18,7 +18,7 @@ var FIX = {
   M00003: { name: '喪中 一郎', company: 'ダミー社', dept: '', title: '', postal: '1500001', pref: '東京都', city: '渋谷区', address: '神宮前1-1-1' },                                  // 喪中
   M00004: { name: '佐藤 次郎', company: 'ＡＢＣ商会', dept: '', title: '', postal: '0600001', pref: '北海道', city: '札幌市中央区', address: '北1条西2-3-4 テストビル5F' },          // 重複（先頭0・北海道）
   M00005: { name: '佐藤　次郎', company: 'ABC商会', dept: '', title: '', postal: '060-0001', pref: '北海道', city: '札幌市中央区', address: '北1条西2-3-4' },                       // 重複
-  M00006: { name: '', company: 'ナシ氏名株式会社', dept: '', title: '', postal: '4600001', pref: '愛知県', city: '名古屋市中区', address: '三の丸1-1-1' },                            // 氏名なし → 御中
+  M00006: { name: '', company: 'ナシ氏名株式会社', dept: '', title: '', postal: '4600001', pref: '愛知県', city: '名古屋市中区', address: '三の丸1-1-1' },                            // 氏名なし → ご担当様（建物なし17文字 → 組み替え）
   M00007: { name: '髙橋 一郎', company: '', dept: '', title: '', postal: '9800001', pref: '宮城県', city: '仙台市青葉区', address: '中央1-1-1' }                                       // 髙橋
 };
 var NO_API_WRITE = C.WRITES;
@@ -33,7 +33,7 @@ var NO_API_WRITE = C.WRITES;
     var mock = createMock(300);
     Object.keys(FIX).forEach(function (id) {
       Object.assign(mock.st.recs[id].card, FIX[id]);
-      mock.st.recs[id].crm.tags = ['年賀状2027'].concat(id === 'M00003' ? ['喪中'] : []);
+      mock.st.recs[id].crm.tags = ['年賀状' + (new Date().getFullYear() + 1)].concat(id === 'M00003' ? ['喪中'] : []);
     });
     var state = { offline: false, abortWrites: false, delay: 0, served: 0 };
     var context = await browser.newContext({ viewport: { width: 375, height: 800 }, acceptDownloads: true });
@@ -68,8 +68,10 @@ var NO_API_WRITE = C.WRITES;
     var h = function (id) { return heads.filter(function (x) { return x.indexOf(id + ':') === 0; })[0] || ''; };
     check('(a) 髙橋 は「髙→高」変換が表示され出力OK', /ok:/.test(h('M00007')) && /髙→高/.test(h('M00007')) && /高橋/.test(h('M00007')), h('M00007'));
     check('(a) 番地なしは要確認・理由が日本語', /review:/.test(h('M00002')) && /番地（数字）が見つかりません/.test(h('M00002')), h('M00002'));
-    check('(a) 氏名なしは会社名＋御中で出力OK', /ok:/.test(h('M00006')) && /御中/.test(h('M00006')), h('M00006'));
-    check('(a) 北海道 N条 は住所を正しく分けて表示（〒先頭0）', /〒0600001/.test(h('M00004')) && /北海道札幌市中央区北１条西２－３－４/.test(h('M00004')), h('M00004'));
+    check('(a) 氏名なしは会社名＋ご担当様で出力OK', /ok:/.test(h('M00006')) && /ご担当 様/.test(h('M00006')) && !/御中/.test(h('M00006')), h('M00006'));
+    check('(a) 建物なしで長い住所は 1行目=都道府県＋町名・2行目=番地', /1行目: 愛知県名古屋市中区三の丸（12文字）/.test(h('M00006')) && /2行目: 1-1-1/.test(h('M00006')), h('M00006'));
+    check('(a) 年の初期値は今日の年+1', await ev(function () { var y = String(new Date().getFullYear() + 1); return document.getElementById('atYear').value === y && document.getElementById('eightNengaYear').value === y; }), '');
+    check('(a) 北海道 N条 は住所を正しく分けて表示（〒先頭0）', /〒0600001/.test(h('M00004')) && /1行目: 北海道札幌市中央区北1条西2-3-4/.test(h('M00004')) && /2行目: テストビル5F/.test(h('M00004')), h('M00004'));
     check('(a) 重複は要確認＋重複グループが表示される', /review:/.test(h('M00004')) && /重複の可能性/.test(h('M00004')) && (await ev(function () { return document.querySelectorAll('#atDup .at-dup').length >= 1; })), h('M00004'));
     check('(a) スマホ幅(375px)で横スクロールが出ない', await ev(function () { return document.documentElement.scrollWidth <= window.innerWidth + 1; }), await ev(function () { return document.documentElement.scrollWidth; }));
 
@@ -78,6 +80,16 @@ var NO_API_WRITE = C.WRITES;
     c = await counts();
     check('重複: 一方を選ぶと他方が除外・件数 OK4/要確認1/除外2: ' + c.join('/'), c.join('/') === '4/1/2', c.join('/'));
     await sleep(100);
+
+    // 組み替えが起きる行を画面で編集しても町名が残る（入力欄は組み替え前の値）
+    var row6 = '#atList .at-item[data-id="M00006"]';
+    await ev(function () { document.querySelector('#atList .at-item[data-id="M00006"] button[data-act=edit]').click(); });
+    check('組み替え行の入力欄は組み替え前の値', (await page.inputValue(row6 + ' input[data-col="住所１"]')) === '愛知県名古屋市中区三の丸' && (await page.inputValue(row6 + ' input[data-col="住所２"]')) === '1-1-1' && (await page.inputValue(row6 + ' input[data-col="住所３"]')) === '', '');
+    await page.fill(row6 + ' input[data-col="住所２"]', '1-1-2');
+    var head6 = await ev(function () { return document.querySelector('#atList .at-item[data-id="M00006"] .at-head').textContent; });
+    check('組み替え行を編集しても町名が残る', /1行目: 愛知県名古屋市中区三の丸（12文字）/.test(head6) && /2行目: 1-1-2/.test(head6), head6);
+    await ev(function () { document.querySelector('#atList .at-item[data-id="M00006"] button[data-act=reset]').click(); });
+    await ev(function () { document.querySelector('#atList .at-item[data-id="M00006"] button[data-act=edit]').click(); });
 
     // (b) 編集 → リロード後も保持
     await ev(function () { document.querySelector('#atList .at-item[data-id="M00002"] button[data-act=edit]').click(); });
@@ -140,6 +152,17 @@ var NO_API_WRITE = C.WRITES;
     var all = AC.parseCsv(new TextDecoder('shift_jis').decode(fs.readFileSync(tmpFile)));
     fs.unlinkSync(tmpFile);
     check('OK分出力: 見出し＋OK件数(5)・全行35列・郵便番号の先頭0が残る・旧字体が残らない', all.length === 6 && all.every(function (r) { return r.length === 35; }) && all.some(function (r) { return r[0] === '0600001'; }) && !/[髙﨑]/.test(all.join(',')), all.length);
+
+    // 台帳用CSV（除外以外の OK と要確認）
+    dl = page.waitForEvent('download', { timeout: 10000 });
+    await ev(function () { document.getElementById('atOutDaicho').click(); });
+    d = await dl; await d.saveAs(tmpFile);
+    var db = fs.readFileSync(tmpFile);
+    fs.unlinkSync(tmpFile);
+    var daicho = AC.parseCsv(new TextDecoder('utf-8', { fatal: true }).decode(db));
+    check('台帳: ファイル名 daicho_YYYYMMDD_HHmm.csv: ' + d.suggestedFilename(), /^daicho_\d{8}_\d{4}\.csv$/.test(d.suggestedFilename()), d.suggestedFilename());
+    check('台帳: UTF-8 BOM・CRLF・全行24列・見出し＋5件', db[0] === 0xEF && db[1] === 0xBB && db[2] === 0xBF && db[db.length - 2] === 13 && db[db.length - 1] === 10 && daicho.length === 6 && daicho.every(function (r) { return r.length === 24; }), daicho.map(function (r) { return r.length; }).join());
+    check('台帳: 出力後の案内', await ev(function () { return /台帳用CSV: 5件/.test(document.getElementById('atOutMsg').textContent); }), '');
 
     // (c) 書き込み系の通信が無いこと
     var writes = mock.st.log.slice(mark).filter(function (x) { return NO_API_WRITE.indexOf(x.action) >= 0; });
