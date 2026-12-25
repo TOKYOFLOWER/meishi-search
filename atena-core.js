@@ -1,6 +1,8 @@
 /* 年賀状 宛名CSV（プリントパック atena.csv 形式）用の純粋ロジック（DOM・IndexedDB・fetch には触れない）。
  * ブラウザでは window.AtenaCore、Node では module.exports。
  * 入力は端末内レコード rec.card（company,dept,title,name,postal,pref,city,address）。名刺DBの値は変更しない（出力用コピーだけ作る）。
+ * 印刷用の体裁（住所の半角化、会社名のハイフン→ー、長い住所の組み替え、会社のみの宛名の「ご担当」様）は finishRow で最終行にだけ適用し、
+ * 適用前の値は戻り値の src に残す（画面の編集・再計算と台帳用CSVで使う）。
  * 検証: tests/atena.test.js */
 (function (root) {
   'use strict';
@@ -89,6 +91,24 @@
     return s.replace(HYPHENS, '－');
   }
 
+  // ---------- 印刷用の体裁（最終行） ----------
+  var TANTOU = 'ご担当'; // 氏名のない会社宛の姓１（敬称は様）
+  // 住所: 半角カナ→全角カナ、全角英数→半角、ハイフン類→'-'（長音ー U+30FC は変えない）
+  function toPrintAddr(s) {
+    s = str(s).replace(/[\uFF61-\uFF9F]+/g, function (m) { return m.normalize('NFKC'); });
+    s = s.replace(/[Ａ-Ｚａ-ｚ０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); });
+    return s.replace(/[\-\u2010-\u2015\u2212\uFF0D]/g, '-');
+  }
+  // 「御中」は印刷行に残さない（row を直接更新）
+  function normalizeOnchu(row) {
+    ['２', '３', '４', '５', '６'].forEach(function (d) { if (row['敬称' + d].indexOf('御中') >= 0) row['敬称' + d] = '様'; });
+    if (row['敬称１'].indexOf('御中') < 0) return;
+    row['敬称１'] = '様';
+    if (!row['会社名']) {
+      if (row['姓１'] && row['姓１'] !== TANTOU && !row['名１']) { row['会社名'] = row['姓１']; row['姓１'] = TANTOU; }
+    } else if (row['姓１'] === row['会社名']) row['姓１'] = TANTOU;
+  }
+
   // ---------- 郵便番号 ----------
   function normalizePostal(v, hyphen) {
     var d = str(v).replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).replace(/\D/g, '');
@@ -155,15 +175,30 @@
   // ---------- 宛名 ----------
   function emptyRow() { var r = {}; AC.HEADER.forEach(function (h) { r[h] = ''; }); return r; }
 
-  // 旧字体・異体字変換（全35列、row を直接更新）→ CP932 変換不能チェック → 長さ警告。戻り値 changes
+  // 最終行の仕上げ（row を直接更新）。御中の正規化 → 旧字体・異体字変換 → 住所の半角化 → ここで src を控える →
+  // 会社名のハイフン→ー → 長い住所の組み替え → 住所チェック・注意 → CP932 変換不能チェック → 長さ警告。戻り値 {changes, src}
   function finishRow(row, reasons, warnings, cp932Map) {
     var changes = [];
+    normalizeOnchu(row);
     AC.HEADER.forEach(function (h) {
       var v = applyVariants(row[h]);
       row[h] = v.text;
       v.changes.forEach(function (c) { if (changes.indexOf(c) < 0) changes.push(c); });
       v.ambiguous.forEach(function (c) { var r = 'variant-ambiguous:' + c; if (reasons.indexOf(r) < 0) reasons.push(r); });
     });
+    ['住所１', '住所２', '住所３'].forEach(function (h) { row[h] = toPrintAddr(row[h]); });
+    var src = {};
+    AC.HEADER.forEach(function (h) { src[h] = row[h]; });
+    // 縦書きで横棒にするため、会社名のハイフンは長音にする
+    row['会社名'] = row['会社名'].replace(/[\-\u2010-\u2015\u2212\uFF0D\uFF70]/g, 'ー');
+    // 建物なしで住所１＋住所２が17文字以上 → 住所１=都道府県、住所２=市区町村と町名、住所３=番地
+    var pref = findPref(row['住所１']);
+    if (!row['住所３'] && row['住所２'] && pref && lenOf(row['住所１'] + row['住所２']) >= 17) {
+      var town = row['住所１'].slice(pref.length).replace(/^[\s\u3000]+/, '');
+      if (town) { row['住所３'] = row['住所２']; row['住所２'] = town; row['住所１'] = pref; }
+    }
+    if (row['住所３'] && !row['住所２'] && reasons.indexOf('address-line2-empty') < 0) reasons.push('address-line2-empty');
+    if (/[A-Za-z]{10,}/.test(row['住所３'])) warnings.push('kana:住所３');
     var map = cp932Map || getCp932Map();
     AC.HEADER.forEach(function (h) {
       var e = encodeCp932(row[h], map);
@@ -173,10 +208,10 @@
     [['住所１', L.addr1], ['住所２', L.addr2], ['住所３', L.addr3], ['会社名', L.company], ['部署１', L.dept], ['役職名１', L.title]].forEach(function (p) {
       if (lenOf(row[p[0]]) > p[1]) warnings.push('long:' + p[0] + ':' + lenOf(row[p[0]]) + '>' + p[1]);
     });
-    return changes;
+    return { changes: changes, src: src };
   }
 
-  // 画面で修正された35列行（見出し名→値）を再検証する。戻り値 {row(旧字体変換後), status, reasons, warnings, changes}
+  // 画面で修正された35列行（見出し名→値）を再検証する。戻り値 {row(印刷用), src(組み替え前), status, reasons, warnings, changes}
   function checkRow(input, opts) {
     opts = opts || {};
     var hyphen = opts.postalHyphen !== undefined ? opts.postalHyphen : AC.POSTAL_HYPHEN;
@@ -185,17 +220,18 @@
     var reasons = [], warnings = [];
     var pc = normalizePostal(row['郵便番号'], hyphen);
     if (pc.ok) row['郵便番号'] = pc.value; else reasons.push('postal-invalid');
+    var fin = finishRow(row, reasons, warnings, opts.cp932Map);
+    // 住所・氏名の検査は最終行に対して行う（番地の数字は住所２か住所３のどちらかにあればよい）
     var a1 = stripWs(row['住所１']);
     if (!a1) reasons.push('address-empty');
     else if (!findPref(a1)) reasons.push('address-no-pref');
-    if (a1 && !/[0-9０-９]/.test(row['住所２'])) reasons.push('address-no-number');
-    if (!row['姓１']) reasons.push('no-name-no-company');
-    else if (!row['名１'] && row['敬称１'] === '様') reasons.push('name-split-ambiguous');
-    var changes = finishRow(row, reasons, warnings, opts.cp932Map);
-    return { row: row, status: reasons.length ? 'review' : 'ok', reasons: reasons, warnings: warnings, changes: changes };
+    if (a1 && !/[0-9０-９]/.test(row['住所２'] + row['住所３'])) reasons.push('address-no-number');
+    if (!row['姓１'] || (row['姓１'] === TANTOU && !row['会社名'])) reasons.push('no-name-no-company');
+    else if (row['姓１'] !== TANTOU && !row['名１'] && row['敬称１'] === '様') reasons.push('name-split-ambiguous');
+    return { row: row, src: fin.src, status: reasons.length ? 'review' : 'ok', reasons: reasons, warnings: warnings, changes: fin.changes };
   }
 
-  // 副作用なし。戻り値 {row, status:'ok'|'review', reasons, warnings, changes}
+  // 副作用なし。戻り値 {row, src, status:'ok'|'review', reasons, warnings, changes}
   function buildAtena(card, opts) {
     opts = opts || {};
     card = card || {};
@@ -225,14 +261,14 @@
       else { row['姓１'] = name; reasons.push('name-split-ambiguous'); }
       row['敬称１'] = '様';
     } else if (company) {
-      row['姓１'] = company; row['敬称１'] = '御中';
+      row['会社名'] = company; row['姓１'] = TANTOU; row['敬称１'] = '様';
     } else {
       reasons.push('no-name-no-company');
     }
 
-    var changes = finishRow(row, reasons, warnings, opts.cp932Map);
+    var fin = finishRow(row, reasons, warnings, opts.cp932Map);
 
-    return { row: row, status: reasons.length ? 'review' : 'ok', reasons: reasons, warnings: warnings, changes: changes };
+    return { row: row, src: fin.src, status: reasons.length ? 'review' : 'ok', reasons: reasons, warnings: warnings, changes: fin.changes };
   }
 
   // ---------- 照合用の正規化 ----------
@@ -313,6 +349,43 @@
     return files;
   }
 
+  // ---------- 台帳用CSV（UTF-8 BOM付き・CRLF） ----------
+  AC.DAICHO_HEADER = 'ID,区分,状態,会社名,部署,役職,姓,名,敬称,連名,連名敬称,郵便番号,住所,建物名,印刷用建物名,2027送付,2027受取,2028送付予定,喪中年,データ元,freee取引先ID,名刺ID,住所確認日,備考'.split(',');
+  // 画面で手入力した3分割（住所１=都道府県、住所２=町名まで、住所３=番地だけ）は建物名ではない
+  function isManualSplit(a1, a2, a3) {
+    a1 = stripWs(a1);
+    return !!a1 && findPref(a1) === a1 && !/([0-9０-９]|丁目|番地|号)$/.test(stripWs(a2)) &&
+      /^[0-9０-９〇一二三四五六七八九十丁目番地号の\-－]+$/.test(stripWs(a3));
+  }
+  function daichoRow(e) {
+    var s = e.src || {}, g = function (k) { return str(s[k]); };
+    var tantou = g('姓１') === TANTOU;
+    var names = [], honors = [];
+    ['２', '３', '４', '５', '６'].forEach(function (d) {
+      var n = (g('姓' + d) + ' ' + g('名' + d)).trim();
+      if (n) { names.push(n); honors.push(g('敬称' + d)); }
+    });
+    var pc = normalizePostal(g('郵便番号'), true);
+    var addr = g('住所１') + g('住所２'), bld = g('住所３');
+    if (isManualSplit(g('住所１'), g('住所２'), bld)) { addr += bld; bld = ''; }
+    return {
+      '状態': e.status === 'ok' ? '送る' : '確認中', '会社名': g('会社名'), '部署': g('部署１'), '役職': g('役職名１'),
+      '姓': tantou ? '' : g('姓１'), '名': tantou ? '' : g('名１'), '敬称': tantou ? '' : g('敬称１'),
+      '連名': names.join('、'), '連名敬称': honors.join('、'), '郵便番号': pc.ok ? pc.value : g('郵便番号'),
+      '住所': addr, '建物名': bld, 'データ元': '名刺アプリ', '名刺ID': str(e.id), '備考': str(e.note)
+    };
+  }
+  // entries=[{id, src, status, note}]（除外は呼び出し側で除く）。戻り値 {name, bytes, count}
+  function buildDaichoCsv(entries, now) {
+    now = now || new Date();
+    entries = entries || [];
+    var text = '\uFEFF' + AC.DAICHO_HEADER.join(',') + '\r\n' + entries.map(function (e) {
+      var r = daichoRow(e);
+      return AC.DAICHO_HEADER.map(function (h) { return csvCell(r[h]); }).join(',') + '\r\n';
+    }).join('');
+    return { name: 'daicho_' + stamp(now) + '.csv', bytes: new TextEncoder().encode(text), count: entries.length };
+  }
+
   // ---------- 既存リスト照合（端末内のみ・保存/送信しない） ----------
   // 戻り値 {text, encoding:'utf-8'|'shift_jis'}
   function decodeAuto(bytes) {
@@ -362,22 +435,25 @@
   }
   // atenaRows=[{id,row}]（または row だけ）、existingRows=string[][]（データ行のみ）、columns=guessColumns().columns
   // 氏名＋郵便番号 または 氏名＋会社名 が一致する重複候補 [{id, atenaIndex, existingIndex, by}]
+  // 印刷行は会社名のハイフンが「ー」になるため、比較では「ー」も無視する。氏名のない会社宛は会社名を氏名として扱う
   function matchExisting(atenaRows, existingRows, columns) {
     var cell = function (r, idxs) { return (idxs || []).map(function (i) { return str(r[i]); }).join(''); };
     var byPostal = {}, byCompany = {};
+    var norm = function (s) { return matchNorm(s).replace(/ー/g, ''); };
     (existingRows || []).forEach(function (r, ei) {
-      var n = matchNorm(cell(r, columns.name));
+      var name = stripWs(cell(r, columns.name)), company = cell(r, columns.company);
+      var n = norm((!name || name === TANTOU) && stripWs(company) ? company : name);
       if (!n) return;
-      var po = digitsOnly(cell(r, columns.postal)), co = matchNorm(cell(r, columns.company));
+      var po = digitsOnly(cell(r, columns.postal)), co = norm(company);
       if (po.length === 7) (byPostal[n + '|' + po] = byPostal[n + '|' + po] || []).push(ei);
       if (co) (byCompany[n + '|' + co] = byCompany[n + '|' + co] || []).push(ei);
     });
     var out = [];
     (atenaRows || []).forEach(function (it, ai) {
       var row = it.row || it, id = it.id !== undefined ? it.id : ai;
-      var n = matchNorm(str(row['姓１']) + str(row['名１']));
+      var n = norm(row['姓１'] === TANTOU ? row['会社名'] : str(row['姓１']) + str(row['名１']));
       if (!n) return;
-      var po = digitsOnly(row['郵便番号']), co = matchNorm(row['会社名']);
+      var po = digitsOnly(row['郵便番号']), co = norm(row['会社名']);
       var seen = {};
       var add = function (list, by) { (list || []).forEach(function (ei) { var k = ei + by; if (!seen[k]) { seen[k] = 1; out.push({ id: id, atenaIndex: ai, existingIndex: ei, by: by }); } }); };
       if (po.length === 7) add(byPostal[n + '|' + po], 'name+postal');
@@ -389,7 +465,7 @@
   AC.buildAtena = buildAtena; AC.checkRow = checkRow; AC.splitAddress = splitAddress; AC.joinAddress = joinAddress; AC.normalizePostal = normalizePostal;
   AC.applyVariants = applyVariants; AC.toFullWidthAddr = toFullWidthAddr; AC.matchNorm = matchNorm;
   AC.findDuplicates = findDuplicates; AC.markDuplicates = markDuplicates; AC.hasTag = hasTag; AC.isMourning = isMourning;
-  AC.csvCell = csvCell; AC.buildCsvFiles = buildCsvFiles;
+  AC.csvCell = csvCell; AC.buildCsvFiles = buildCsvFiles; AC.buildDaichoCsv = buildDaichoCsv;
   AC.decodeAuto = decodeAuto; AC.parseCsv = parseCsv; AC.guessColumns = guessColumns; AC.matchExisting = matchExisting;
 
   if (typeof module !== 'undefined' && module.exports) module.exports = AC; else root.AtenaCore = AC;
